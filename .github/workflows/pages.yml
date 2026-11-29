@@ -25,7 +25,10 @@ jobs:
           unzip -q /tmp/templates.zip -d /tmp/godot-templates
           cp -r /tmp/godot-templates/templates/. ~/.local/share/godot/export_templates/4.7.stable/
       - name: Import resources
-        run: /tmp/godot/Godot_v4.7-stable_linux.x86_64 --headless --editor --import --quit
+        run: |
+          # Blender source files are kept in Git. The game loads their exported models.
+          printf '[filesystem]\n\nimport/blender/enabled=false\n' > override.cfg
+          /tmp/godot/Godot_v4.7-stable_linux.x86_64 --headless --editor --import --quit
       - name: Export web game
         run: |
           mkdir -p build/web
