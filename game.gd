@@ -38,6 +38,7 @@ const CAMERA_SCROLL_SPEED := 11.0
 const BOARD_ROTATION_SPEED := 0.006
 const OPENING_VIEW := 0.27
 const TABLE_FOV := 56.0
+const WEB_OPENING_SAMPLES := 24
 const PUDDLE_CLEARANCE := 0.58
 const PURCHASED_RAIL_SLOTS := [1, 2]
 const FORMATION := [
@@ -93,6 +94,7 @@ var camera_view := 0.0
 var camera_view_target := 0.0
 var hearth_camera_transform: Transform3D
 var hearth_fov: float
+var opening_round_prepared := false
 var cursor_camera_offset := Vector2.ZERO
 var blink_top: ColorRect
 var blink_bottom: ColorRect
@@ -168,6 +170,10 @@ func _ready() -> void:
 	hearth_camera_transform = Transform3D(Basis.IDENTITY,
 		hearth + Vector3(-0.20, 0.58, 3.25)).looking_at(hearth + Vector3(0.47, 0.205, 0.0))
 	profile.load_progress()
+	if OS.has_feature("web"):
+		# Camera-mounted props have their own lights, including the moving firelight.
+		for lamp: Light3D in find_children("*", "Light3D", true, false):
+			lamp.light_cull_mask &= ~Presentation.Props.PROP_LAYER
 	camera.add_child(presentation)
 	presentation.setup(camera, profile, $Izba/Hearth/Firelight)
 	presentation.play_requested.connect(_start_run)
@@ -191,11 +197,54 @@ func _ready() -> void:
 	board_pivot.add_child(blast_effects)
 	get_window().focus_exited.connect(_end_player_drag)
 	_build_placement_marker()
+	if OS.has_feature("web"):
+		phase = "loading"
+		_prepare_web_opening.call_deferred()
+		if not ResourceLoader.exists(MUSIC_TRACKS[0]):
+			_prepare_next_music_track.call_deferred()
+	else:
+		_show_menu("")
+
+
+func _prepare_web_opening() -> void:
+	var curtain := CanvasLayer.new()
+	curtain.layer = 20
+	add_child(curtain)
+	var background := ColorRect.new()
+	background.color = Color("100b09")
+	curtain.add_child(background)
+	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var message := _label(background, "Загрузка сцены…", 24, Color("ffead0"))
+	message.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	message.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	message.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var room_layers := camera.cull_mask
+	camera.cull_mask = 0
+	await RenderingServer.frame_post_draw
+	await get_tree().process_frame
+	camera.cull_mask = room_layers
+
+	# Render the opening through the actual game viewport so WebGL links its variants before Play.
+	_prepare_opening_round()
+	lilith.start_hearth_idle(hearth_camera_transform.origin, $Izba/Hearth.global_position, $Izba/FairySeat.global_position)
+	lilith.depart_hearth(1.06)
+	beaver.show()
+	for sample in range(WEB_OPENING_SAMPLES + 1):
+		var progress := float(sample) / WEB_OPENING_SAMPLES
+		camera.transform = hearth_camera_transform.interpolate_with(_table_camera_transform(), progress)
+		camera.fov = lerpf(hearth_fov, TABLE_FOV, progress)
+		await RenderingServer.frame_post_draw
+	for piece in pieces:
+		piece.show_turn_aura(true)
+	await RenderingServer.frame_post_draw
+
+	opening_round_prepared = true
 	_show_menu("")
-
-
-	if OS.has_feature("web") and not ResourceLoader.exists(MUSIC_TRACKS[0]):
-		_prepare_next_music_track.call_deferred()
+	phase = "loading"
+	await RenderingServer.frame_post_draw
+	phase = "menu"
+	curtain.queue_free()
 
 func _start_lamp_flicker() -> void:
 	var key_light: SpotLight3D = $KeyLight
@@ -472,25 +521,31 @@ func _start_run() -> void:
 	phase = "transition"
 	_start_background_music()
 	presentation.leave_menu()
-	var formation := PackedVector3Array()
-	for point: Vector2 in FORMATION:
-		formation.append(Vector3(point.x, PIECE_Y, point.y))
-	run.start(formation)
-	board_pivot.rotation.y = 0.0
-	_switch_opponent(1)
+	if not opening_round_prepared:
+		_prepare_opening_round()
+	opening_round_prepared = false
 	beaver.show()
 	lilith.depart_hearth(1.06)
-	_prepare_round(1)
 	_refresh_score()
 	_refresh_round_hud(true)
-	camera_view = OPENING_VIEW
-	camera_view_target = OPENING_VIEW
 	cursor_camera_offset = Vector2.ZERO
 	var flight := create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
 	flight.tween_property(camera, "transform", _table_camera_transform(), 1.12)
 	flight.parallel().tween_property(camera, "fov", TABLE_FOV, 1.12)
 	await flight.finished
 	_begin_turn()
+
+
+func _prepare_opening_round() -> void:
+	var formation := PackedVector3Array()
+	for point: Vector2 in FORMATION:
+		formation.append(Vector3(point.x, PIECE_Y, point.y))
+	run.start(formation)
+	board_pivot.rotation.y = 0.0
+	_switch_opponent(1)
+	_prepare_round(1)
+	camera_view = OPENING_VIEW
+	camera_view_target = OPENING_VIEW
 
 
 func _switch_opponent(stage: int) -> void:
@@ -521,7 +576,7 @@ func _update_camera(delta: float) -> void:
 	if action_camera.mode != action_camera.Mode.IDLE:
 		action_camera.update(delta)
 		return
-	if phase == "transition":
+	if phase == "transition" or phase == "loading":
 		return
 	var area := get_viewport().get_visible_rect()
 	var cursor := get_viewport().get_mouse_position()
@@ -593,6 +648,9 @@ func _make_piece(side: int, icon: Checker.Icon, pos: Vector3, slot: int) -> Chec
 	return body
 
 func _input(event: InputEvent) -> void:
+	if phase == "loading":
+		get_viewport().set_input_as_handled()
+		return
 	if action_camera.mode != action_camera.Mode.IDLE and event is InputEventKey and event.keycode == KEY_SPACE and event.pressed:
 		get_viewport().set_input_as_handled()
 		if not event.echo:
@@ -1297,7 +1355,7 @@ func _find_lightning_target(origin: Vector3, source_side: int, seen: Array) -> C
 
 func _process(delta: float) -> void:
 	_update_camera(delta)
-	if phase != "menu":
+	if phase != "menu" and phase != "loading":
 		_update_lilith()
 	var cursor := get_viewport().get_mouse_position()
 	presentation.update(delta, cursor)
