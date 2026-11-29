@@ -27,7 +27,7 @@ jobs:
       - name: Import resources
         run: |
           # Blender source files are kept in Git. The game loads their exported models.
-          printf '[filesystem]\n\nimport/blender/enabled=false\n' > override.cfg
+          printf '\n[filesystem]\n\nimport/blender/enabled=false\n' >> project.godot
           /tmp/godot/Godot_v4.7-stable_linux.x86_64 --headless --editor --import --quit
       - name: Export web game
         run: |
