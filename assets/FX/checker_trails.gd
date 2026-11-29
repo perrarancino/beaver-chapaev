@@ -67,6 +67,13 @@ func forget(piece: Checker) -> void:
 	histories.erase(piece.get_instance_id())
 
 
+func warm_up(piece: Checker) -> void:
+	var point := to_local(piece.global_position) + Vector3.UP * HEIGHT_OFFSET
+	_record(piece, 1.0, point)
+	_record(piece, 1.0, point + Vector3.FORWARD * 0.24)
+	update_trails(0.0, [], false)
+
+
 func update_trails(delta: float, pieces: Array[Checker], emit: bool) -> void:
 	clock += delta
 	if emit:
@@ -75,7 +82,8 @@ func update_trails(delta: float, pieces: Array[Checker], emit: bool) -> void:
 				continue
 			var speed := piece.fall_velocity.length() if piece.falling else piece.linear_velocity.length()
 			if speed >= MIN_SPEED or histories.has(piece.get_instance_id()):
-				_record(piece, speed)
+				var point := to_local(piece.get_global_transform_interpolated().origin) + Vector3.UP * HEIGHT_OFFSET
+				_record(piece, speed, point)
 
 	if ribbon_mesh.get_surface_count() > 0:
 		ribbon_mesh.clear_surfaces()
@@ -126,9 +134,8 @@ func update_trails(delta: float, pieces: Array[Checker], emit: bool) -> void:
 	ribbon_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 
 
-func _record(piece: Checker, speed: float) -> void:
+func _record(piece: Checker, speed: float, point: Vector3) -> void:
 	var id := piece.get_instance_id()
-	var point := to_local(piece.get_global_transform_interpolated().origin) + Vector3.UP * HEIGHT_OFFSET
 	var strength := lerpf(0.06, 0.99, smoothstep(0.24, 3.6, speed))
 	var track := histories.get(id) as Track
 	if track == null or clock - track.head.time >= LIFETIME:

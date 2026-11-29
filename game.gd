@@ -237,7 +237,13 @@ func _prepare_web_opening() -> void:
 		await RenderingServer.frame_post_draw
 	for piece in pieces:
 		piece.show_turn_aura(true)
+	selected = pieces[0]
+	_draw_aim(Vector3.FORWARD)
+	checker_trails.warm_up(selected)
+	selected = null
 	await RenderingServer.frame_post_draw
+	aim_arrow.hide()
+	checker_trails.clear()
 
 	opening_round_prepared = true
 	_show_menu("")
