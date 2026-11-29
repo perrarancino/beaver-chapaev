@@ -1,9 +1,8 @@
 extends Node3D
 
-enum MarbleState { UNPLAYED, ACTIVE, WON, LOST }
-
 const Beaver := preload("res://beaver.gd")
 const Run := preload("res://checker_run.gd")
+const MatchHud := preload("res://checker_match_hud.gd")
 const ShotPlanner := preload("res://checker_shot_planner.gd")
 const Profile := preload("res://checker_profile.gd")
 const Presentation := preload("res://checker_presentation.gd")
@@ -18,7 +17,6 @@ const CheckerStrikeEffects := preload("res://assets/FX/checker_strike_effects.gd
 const CheckerTrails := preload("res://assets/FX/checker_trails.gd")
 const CheckerBlast := preload("res://assets/FX/checker_blast.gd")
 const STICKY_SLIME_SHADER := preload("res://assets/FX/checker_sticky_slime.gdshader")
-const ROUND_MARBLES := preload("res://assets/ui/round-marbles.png")
 const MUSIC_TRACKS: Array[String] = [
 	"res://assets/music/khitryi_umysel.mp3",
 	"res://assets/music/balalaechnyi_manevr.mp3",
@@ -31,7 +29,7 @@ const TABLE_RADIUS := Rails.TABLE_RADIUS
 const FLOOR_Y := -2.1
 const ROOM_FLOOR := Rect2(-7.50, -9.30, 14.98, 16.72)
 const PIECE_Y := 0.07
-const TURN_REST_TIME := 0.35
+const TURN_REST_TIME := 0.083
 const MIN_RAIL_BOUNCE_SPEED := 0.025
 const CAMERA_SCROLL_STEP := 0.125
 const CAMERA_SCROLL_SPEED := 11.0
@@ -66,6 +64,7 @@ var presentation := Presentation.new()
 
 
 var shot_knockouts: Array[bool] = [false, false]
+var scored_hits: Array[Checker] = []
 var contacts: Array[Array] = []
 var links: Array[Dictionary] = []
 var lightning: Array[Dictionary] = []
@@ -107,11 +106,7 @@ var reward_note := ""
 var reward_advances := false
 
 
-var round_hud: HBoxContainer
-var round_marbles: Array[TextureRect] = []
-var round_textures: Array[AtlasTexture] = []
-var score_label: Label
-var defeat_label: Label
+var match_hud := MatchHud.new()
 var score_popups := Control.new()
 var preview: MeshInstance3D
 var preview_mesh := ImmediateMesh.new()
@@ -294,8 +289,17 @@ func _build_ui() -> void:
 	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(root)
-	_build_score_hud(root)
-	_build_round_hud(root)
+	root.add_child(match_hud)
+	match_hud.name = &"MatchHud"
+	match_hud.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	match_hud.offset_left = MatchHud.MARGIN
+	match_hud.offset_right = -MatchHud.MARGIN
+	match_hud.offset_top = MatchHud.MARGIN
+	match_hud.offset_bottom = MatchHud.MARGIN + MatchHud.HEIGHT
+	match_hud.hide()
+	root.add_child(score_popups)
+	score_popups.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	score_popups.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	placement_hint = _label(root, "", 20, Color("ffefd2"))
 	placement_hint.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
 	placement_hint.offset_top = -84
@@ -327,87 +331,31 @@ func _set_blink(progress: float) -> void:
 
 
 
-func _build_round_hud(root: Control) -> void:
-	round_hud = HBoxContainer.new()
-	round_hud.name = &"RoundTracker"
-	round_hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	round_hud.add_theme_constant_override("separation", 8)
-	root.add_child(round_hud)
-	# The atlas cells are evenly spaced. Crop the transparent gutters around each marble.
-	var cell_width := float(ROUND_MARBLES.get_width()) / MarbleState.size()
-	var diameter := cell_width * 0.86
-	for i in MarbleState.size():
-		var texture := AtlasTexture.new()
-		texture.atlas = ROUND_MARBLES
-		texture.region = Rect2((i + 0.5) * cell_width - diameter * 0.5,
-			(ROUND_MARBLES.get_height() - diameter) * 0.5, diameter, diameter)
-		texture.filter_clip = true
-		round_textures.append(texture)
-	for _round in Run.ROUNDS_PER_MATCH:
-		var marble := TextureRect.new()
-		marble.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		marble.custom_minimum_size = Vector2(37, 37)
-		marble.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		marble.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		round_hud.add_child(marble)
-		round_marbles.append(marble)
-
-	round_hud.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT, Control.PRESET_MODE_MINSIZE, 16)
-	round_hud.hide()
-	defeat_label = _label(root, "", 16, Color("ffdbac"))
-	defeat_label.position = Vector2(17, 59)
-	defeat_label.hide()
-
-
-func _refresh_round_hud(active: bool) -> void:
-	var cleared := run.victories()
-	var defeats := run.defeats()
-	for i in round_marbles.size():
-		var state := MarbleState.UNPLAYED
-		if i < cleared:
-			state = MarbleState.WON
-		elif i == cleared:
-			if defeats >= Run.MAX_DEFEATS:
-				state = MarbleState.LOST
-			elif active:
-				state = MarbleState.ACTIVE
-		round_marbles[i].texture = round_textures[state]
-	defeat_label.text = "Поражения  %d/%d" % [defeats, Run.MAX_DEFEATS]
-
-
-
-func _build_score_hud(root: Control) -> void:
-	root.add_child(score_popups)
-	score_popups.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	score_popups.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	score_label = _label(root, "", 23, Color("fff1d5"))
-	score_label.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_MINSIZE, 22)
-	score_label.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	score_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	score_label.hide()
-
-
-func _refresh_score() -> void:
-	score_label.text = "Очки  %d" % run.score
-
-
 func _award(piece: Checker, origin: Vector3, knockout := false) -> void:
-	if turn != 0 or phase != "moving" or piece.side != 1:
+	if phase != "moving" or piece.side == turn:
 		return
-	var points := run.award(knockout)
-	_refresh_score()
+	if not knockout:
+		if piece in scored_hits:
+			return
+		scored_hits.append(piece)
+	var points := run.award(turn, knockout)
+	if points == 0:
+		return
+	match_hud.show_scores(run.scores, run.round_cap)
 	_show_score_popup(points, origin, knockout)
 
 
 func _show_score_popup(points: int, origin: Vector3, knockout: bool) -> void:
-	var size := 46.0 if knockout else minf(46.0, 26.0 + 6.0 * run.action_multiplier())
-	var font_size := roundi(size * clampf(score_popups.size.x / 600.0, 0.65, 1.0))
+	var size := 38.0 if knockout else 32.0
+	var font_size := roundi(size * match_hud.readability_scale)
+	var side_color := MatchHud.PLAYER_COLOR if turn == 0 else MatchHud.BEAVER_COLOR
 	var popup := _label(score_popups, "+%d" % points, font_size,
-		Color("ffad70") if knockout else Color("ffe59a"))
+		side_color if knockout else side_color.lightened(0.37))
 	popup.reset_size()
 	popup.pivot_offset = popup.size * 0.5
 	popup.scale = Vector2.ONE * 0.6
-	var drift := (popup.size.x * 0.67 + randf_range(12.0, 23.0)) * (-1.0 if run.actions % 2 == 0 else 1.0)
+	var direction := -1.0 if score_popups.get_child_count() % 2 == 0 else 1.0
+	var drift := (popup.size.x * 0.67 + randf_range(12.0, 23.0)) * direction
 	popup.rotation_degrees = signf(drift) * 13.0
 	_position_score_popup(0.0, popup, origin, drift)
 	var tween := popup.create_tween().set_ignore_time_scale(true).set_parallel()
@@ -426,10 +374,11 @@ func _position_score_popup(progress: float, popup: Label, origin: Vector3, drift
 		var camera_side := camera.global_basis.x.dot(origin - camera.global_position)
 		anchor = Vector2(0.0 if camera_side < 0.0 else area.x, area.y * 0.55)
 	var rise := (22.0 if drift < 0.0 else 14.0) + 76.0 * (1.0 - pow(1.0 - progress, 2.0))
+	rise *= match_hud.readability_scale
 	var spread := 1.26 - pow(1.0 - progress, 4.0)
 	var center := anchor + Vector2(drift * spread, -rise)
 	var margin := (popup.pivot_offset * 1.3 + Vector2(10.0, 10.0)).min(area * 0.5)
-	var top := minf(score_label.get_rect().end.y + margin.y, area.y * 0.5)
+	var top := minf(match_hud.popup_clearance() + margin.y, area.y * 0.5)
 	center = center.clamp(Vector2(margin.x, top), area - margin)
 	popup.position = center - popup.pivot_offset
 
@@ -532,8 +481,6 @@ func _start_run() -> void:
 	opening_round_prepared = false
 	beaver.show()
 	lilith.depart_hearth(1.06)
-	_refresh_score()
-	_refresh_round_hud(true)
 	cursor_camera_offset = Vector2.ZERO
 	var flight := create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
 	flight.tween_property(camera, "transform", _table_camera_transform(), 1.12)
@@ -604,11 +551,17 @@ func _update_camera(delta: float) -> void:
 
 func _clear_round() -> void:
 	_clear_score_popups()
+	_clear_board()
+	zones.clear()
+
+
+func _clear_board() -> void:
 	action_camera.new_shot()
 	_end_player_drag()
 	_clear_links()
 	phasing_piece = null
 	ghost_contacts.clear()
+	scored_hits.clear()
 	_reset_stillness()
 	contacts.clear()
 	lightning.clear()
@@ -622,22 +575,26 @@ func _clear_round() -> void:
 		board_pivot.remove_child(piece)
 		piece.queue_free()
 	pieces.clear()
-	zones.clear()
 
 
 func _prepare_round(stage: int) -> void:
 	_clear_round()
-	run.begin_player_turn()
+	run.begin_round(stage)
+	match_hud.reset_round(stage, run.victories())
 	rails.set_slots(run.rail_slots)
 	for puddle in run.puddles:
 		zones.add_field(puddle.effect, puddle.position, puddle.angle)
+	turn = 0
+	_rack_pieces(stage)
+
+
+func _rack_pieces(stage: int) -> void:
 	for slot in run.positions.size():
 		_make_piece(0, run.roster[slot], run.positions[slot], slot)
 	var enemies := run.enemies(stage, FORMATION.size())
 	for slot in FORMATION.size():
 		var point: Vector2 = FORMATION[slot]
 		_make_piece(1, enemies[slot], Vector3(point.x, PIECE_Y, -point.y), slot)
-	turn = 0
 
 
 
@@ -1107,8 +1064,7 @@ func _shoot(piece: Checker, direction: Vector3, strength: float, offset := Vecto
 	piece.stretch_on_impact(direction, intensity)
 
 func _begin_shot_resolution() -> void:
-	if turn == 0:
-		run.begin_player_turn()
+	scored_hits.clear()
 	action_camera.new_shot()
 	phase = "moving"
 	shot_knockouts.fill(false)
@@ -1176,14 +1132,12 @@ func _touch(a: Checker, b: Checker, normal: Vector3) -> void:
 	var closing_speed := a_speed + b_speed
 	var a_struck := a_speed >= b_speed
 	var contact_point := a.position.lerp(b.position, a.radius / (a.radius + b.radius))
-	if closing_speed > 0.0:
+	if closing_speed > 0.32:
 		var target := b if a_struck else a
 		if a.side != b.side:
-			target = a if a.side == 1 else b
-		if target.side == 1:
-			var origin := board_pivot.to_global(contact_point) + Vector3.UP * target.half_height
-			_award(target, origin)
-	if closing_speed > 0.32:
+			target = a if a.side != turn else b
+		var origin := board_pivot.to_global(contact_point) + Vector3.UP * target.half_height
+		_award(target, origin)
 		checker_hit_sound.play()
 		var intensity := clampf(closing_speed / 4.7, 0.08, 1.0)
 		action_camera.hit(board_pivot.to_global(contact_point), lilith.global_position if turn == 0 else Vector3.INF)
@@ -1763,40 +1717,36 @@ func _end_ghost_phase() -> void:
 
 func _finish_shot() -> void:
 	action_camera.restore()
-	run.finish_turn(turn == 0)
+	run.finish_turn()
 	contacts.clear()
-	var counts := [0, 0]
+	var sides_on_board := 0
 	for piece in pieces:
 		piece.stop_motion()
-		counts[piece.side] += 1
-	if counts[0] == 0 or counts[1] == 0:
+		sides_on_board |= 1 << piece.side
+	if run.round_is_full():
 		phase = "round_end"
-		if counts[0] > 0:
-			_resolve_round(Run.RoundResult.PLAYER)
-		elif counts[1] > 0:
-			_resolve_round(Run.RoundResult.BEAVER)
-		else:
-			_resolve_round(Run.RoundResult.DRAW)
+		_resolve_round(run.round_result())
 		return
 	turn = 1 - turn
+	if sides_on_board != 3:
+		_clear_board()
+		_rack_pieces(run.stage)
 	_begin_turn()
 
 
 func _begin_turn() -> void:
-	score_label.show()
-	round_hud.show()
-	defeat_label.show()
+	match_hud.show()
 	_start_zone_turn()
-	phase = "aim"
 	if turn == 1:
-		await get_tree().create_timer(0.38).timeout
-		if phase == "aim" and turn == 1:
-			_bot_shoot()
+		_bot_shoot()
+	else:
+		phase = "aim"
 
 
 func _resolve_round(result: Run.RoundResult) -> void:
 	run.finish_round(result)
-	_refresh_round_hud(result == Run.RoundResult.DRAW)
+	match_hud.show_result(result, run.victories())
+	await get_tree().create_timer(0.68).timeout
 	if result == Run.RoundResult.DRAW:
 		await _advance_with_blink(false)
 		return
@@ -1810,9 +1760,9 @@ func _resolve_round(result: Run.RoundResult) -> void:
 			return
 	else:
 		if run.defeats() >= Run.MAX_DEFEATS:
-			await _return_to_menu("Два поражения")
+			await _return_to_menu("Бобёр выиграл матч")
 			return
-		reward_note = "Поражение %d/%d · Реванш" % [run.defeats(), Run.MAX_DEFEATS]
+		reward_note = "Реванш"
 
 	reward_choices = run.offer(profile.abilities(), profile.potions(), rng)
 	_show_rewards()
@@ -1820,9 +1770,7 @@ func _resolve_round(result: Run.RoundResult) -> void:
 
 func _show_rewards() -> void:
 	phase = "reward"
-	score_label.hide()
-	round_hud.hide()
-	defeat_label.hide()
+	match_hud.hide()
 	await presentation.show_rewards(reward_choices, reward_note)
 
 
@@ -1973,7 +1921,6 @@ func _advance_with_blink(next_opponent: bool) -> void:
 	camera_view_target = OPENING_VIEW
 	cursor_camera_offset = Vector2.ZERO
 	camera.transform = _table_camera_transform()
-	_refresh_round_hud(true)
 	await _blink(false)
 	_begin_turn()
 
@@ -1984,9 +1931,7 @@ func _return_to_menu(notice: String) -> void:
 	await _blink(true)
 	_clear_round()
 	rails.set_slots([])
-	score_label.hide()
-	round_hud.hide()
-	defeat_label.hide()
+	match_hud.hide()
 	_show_menu(notice)
 	await _blink(false)
 
@@ -2009,8 +1954,8 @@ func _bot_shoot() -> void:
 		_begin_shot_resolution()
 		return
 	var piece := shot.piece
-	await beaver_voice.speak(&"aim")
 	if is_instance_valid(piece) and not piece.is_queued_for_deletion():
+		beaver_voice.speak_if_idle(&"aim")
 		var ready := await beaver.wind_up(piece.global_position, shot.direction, shot.setup, piece.size_scale)
 		if ready and is_instance_valid(piece) and not piece.is_queued_for_deletion():
 			var hit := await beaver.strike(piece.global_position, shot.direction, piece.size_scale)

@@ -1,7 +1,6 @@
 extends AudioStreamPlayer
 
 signal subtitle_changed(text: String)
-signal idle
 
 # Each clip stores its normalized loudness as digits sampled at 40 Hz.
 const ENVELOPE_FPS := 40.0
@@ -313,11 +312,9 @@ func select_opponent(index: int) -> void:
 	_opponent = index
 
 
-func speak(cue: StringName) -> void:
-	if playing:
-		await idle
-	_play_line(cue)
-	await idle
+func speak_if_idle(cue: StringName) -> void:
+	if not playing:
+		_play_line(cue)
 
 
 func skip_line() -> void:
@@ -384,4 +381,3 @@ func _on_finished() -> void:
 		return
 	_current_cue = &""
 	subtitle_changed.emit("")
-	idle.emit()

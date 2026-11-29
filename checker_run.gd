@@ -5,11 +5,13 @@ enum Reward { RAIL, PIECE, ABILITY, PUDDLE }
 
 const ROUNDS_PER_MATCH := 3
 const MAX_DEFEATS := 2
-const ACTION_MULTIPLIERS := [1.0, 1.2, 1.5, 2.0, 2.7, 3.9]
+const FIRST_ROUND_CAP := 1000
+const ROUND_CAP_STEP := 200
+const HIT_POINTS := 100
+const KNOCKOUT_POINTS := 50
 
-var score := 0
-var streak := 0
-var actions := 0
+var scores := Vector2i.ZERO
+var round_cap := FIRST_ROUND_CAP
 var stage := 1
 var round_results: Array[RoundResult] = []
 var completed_turns := 0
@@ -20,12 +22,8 @@ var puddles: Array[Dictionary] = []
 
 
 func start(formation: PackedVector3Array) -> void:
-	score = 0
-	streak = 0
-	begin_player_turn()
 	stage = 1
 	round_results.clear()
-	completed_turns = 0
 	positions = formation.duplicate()
 	roster.resize(positions.size())
 	roster.fill(Checker.Icon.NONE)
@@ -57,28 +55,33 @@ func offer(abilities: Array[int], potions: Array[int], rng: RandomNumberGenerato
 		{"kind": Reward.ABILITY, "effect": ability}]
 
 
-func begin_player_turn() -> void:
-	actions = 0
+func begin_round(opponent_stage: int) -> void:
+	scores = Vector2i.ZERO
+	round_cap = FIRST_ROUND_CAP + (opponent_stage - 1) * ROUND_CAP_STEP
+	completed_turns = 0
 
 
-func action_multiplier() -> float:
-	return ACTION_MULTIPLIERS[clampi(actions - 1, 0, ACTION_MULTIPLIERS.size() - 1)]
-
-
-func award(knockout: bool) -> int:
-	if actions == 0:
-		streak += 1
-	actions += 1
-	var base := 500 if knockout else 100
-	var points := roundi(base * action_multiplier() * streak)
-	score += points
+func award(side: int, knockout: bool) -> int:
+	var remaining := round_cap - scores.x - scores.y
+	if remaining <= 0:
+		return 0
+	var points := mini(remaining, KNOCKOUT_POINTS if knockout else HIT_POINTS)
+	scores[side] += points
 	return points
 
 
-func finish_turn(player_turn: bool) -> void:
-	if player_turn and actions == 0:
-		streak = 0
+func finish_turn() -> void:
 	completed_turns += 1
+
+
+func round_is_full() -> bool:
+	return scores.x + scores.y >= round_cap
+
+
+func round_result() -> RoundResult:
+	if scores.x == scores.y:
+		return RoundResult.DRAW
+	return RoundResult.PLAYER if scores.x > scores.y else RoundResult.BEAVER
 
 
 func finish_round(result: RoundResult) -> void:
