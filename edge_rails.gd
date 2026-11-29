@@ -28,17 +28,25 @@ class Cap:
 		radial = Vector2.from_angle(angle + ARC_HALF_ANGLE * end_sign)
 		inward = Vector2(radial.y, -radial.x) * end_sign
 
-@export var rail_slots: Array[int] = [0, 2, 4]
+var rail_slots: Array[int] = []
 
 var _caps: Array[Cap] = []
 
 
-func _ready() -> void:
+func set_slots(slots: Array[int]) -> void:
+	if rail_slots == slots:
+		return
+	rail_slots = slots.duplicate()
+	_caps.clear()
+	for child in get_children():
+		remove_child(child)
+		child.queue_free()
+	if rail_slots.is_empty():
+		return
+
 	var source := MODEL.instantiate()
 	var model := source.get_node("Wood") as MeshInstance3D
-	for slot in SLOT_COUNT:
-		if slot not in rail_slots:
-			continue
+	for slot in rail_slots:
 		var segment := MeshInstance3D.new()
 		segment.name = "Rail%d" % (slot + 1)
 		segment.mesh = model.mesh

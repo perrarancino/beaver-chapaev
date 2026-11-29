@@ -1,81 +1,60 @@
 extends RefCounted
 
 enum RoundResult { PLAYER, BEAVER, DRAW }
+enum Reward { RAIL, PIECE, ABILITY, PUDDLE }
 
 const ROUNDS_PER_MATCH := 3
-const WINS_TO_FINISH := 2
-const REWARDS: Array[Checker.Icon] = [
-	Checker.Icon.GHOST, Checker.Icon.EXPLOSIVE, Checker.Icon.ARMORED,
-	Checker.Icon.SNOWFLAKE, Checker.Icon.FLOATING, Checker.Icon.LIGHTNING, Checker.Icon.STICKY,
-	Checker.Icon.RUBBER,
-]
-
+const MAX_DEFEATS := 2
 const ACTION_MULTIPLIERS := [1.0, 1.2, 1.5, 2.0, 2.7, 3.9]
 
 var score := 0
 var streak := 0
 var actions := 0
-
 var stage := 1
 var round_results: Array[RoundResult] = []
 var completed_turns := 0
 var roster: Array[Checker.Icon] = []
-var rng: RandomNumberGenerator
+var positions := PackedVector3Array()
+var rail_slots: Array[int] = []
+var puddles: Array[Dictionary] = []
 
 
-func start(initial: Array[Checker.Icon], random: RandomNumberGenerator) -> void:
+func start(formation: PackedVector3Array) -> void:
 	score = 0
 	streak = 0
 	begin_player_turn()
-	rng = random
 	stage = 1
 	round_results.clear()
 	completed_turns = 0
-	roster = initial.duplicate()
+	positions = formation.duplicate()
+	roster.resize(positions.size())
+	roster.fill(Checker.Icon.NONE)
+	rail_slots.clear()
+	puddles.clear()
 
 
-func enemies(initial: Array[Checker.Icon]) -> Array[Checker.Icon]:
-	var result := initial.duplicate()
-	var open_slots: Array[int] = []
-	for slot in result.size():
-		if result[slot] == Checker.Icon.NONE:
-			open_slots.append(slot)
-	for i in mini(open_slots.size(), 1 + (stage - 1) / 2):
-		var index := rng.randi_range(0, open_slots.size() - 1)
-		result[open_slots[index]] = REWARDS[rng.randi_range(0, REWARDS.size() - 1)]
-		open_slots.remove_at(index)
+func enemies(opponent_stage: int, count: int) -> Array[Checker.Icon]:
+	var result: Array[Checker.Icon] = []
+	result.resize(count)
+	result.fill(Checker.Icon.NONE)
+	if opponent_stage >= 2:
+		result[0] = Checker.Icon.ARMORED
+	if opponent_stage >= 3:
+		result[2] = Checker.Icon.EXPLOSIVE
+		result[4] = Checker.Icon.SNOWFLAKE
 	return result
 
 
-func offer() -> Array[Checker.Icon]:
-	var pool := REWARDS.duplicate()
-	if Checker.Icon.NONE not in roster:
-		for icon in REWARDS:
-			if _reward_slot(icon) < 0:
-				pool.erase(icon)
-	var rewards: Array[Checker.Icon] = []
-	for i in mini(3, pool.size()):
-		var index := rng.randi_range(0, pool.size() - 1)
-		rewards.append(pool[index])
-		pool.remove_at(index)
-	return rewards
-
-
-func choose(icon: Checker.Icon) -> void:
-	var slot := _reward_slot(icon)
-	if slot >= 0:
-		roster[slot] = icon
-	stage += 1
-
-
-func _reward_slot(icon: Checker.Icon) -> int:
-	var slot := roster.find(Checker.Icon.NONE)
-	if slot >= 0:
-		return slot
-	for i in range(roster.size() - 1, -1, -1):
-		if roster[i] != icon and roster.count(roster[i]) > 1:
-			return i
-	return -1
+func offer(abilities: Array[int], potions: Array[int], rng: RandomNumberGenerator) -> Array[Dictionary]:
+	var ability := abilities[rng.randi_range(0, abilities.size() - 1)]
+	if stage == 1:
+		return [{"kind": Reward.RAIL}, {"kind": Reward.PIECE}, {"kind": Reward.ABILITY, "effect": ability}]
+	var utility := Reward.PIECE if not rail_slots.is_empty() else Reward.RAIL
+	if rail_slots.is_empty() and roster.size() == 5 and rng.randf() < 0.5:
+		utility = Reward.PIECE
+	var potion := potions[rng.randi_range(0, potions.size() - 1)]
+	return [{"kind": utility}, {"kind": Reward.PUDDLE, "effect": potion},
+		{"kind": Reward.ABILITY, "effect": ability}]
 
 
 func begin_player_turn() -> void:
@@ -107,18 +86,9 @@ func finish_round(result: RoundResult) -> void:
 		round_results.append(result)
 
 
-func player_wins() -> int:
+func victories() -> int:
 	return round_results.count(RoundResult.PLAYER)
 
 
-func beaver_wins() -> int:
+func defeats() -> int:
 	return round_results.count(RoundResult.BEAVER)
-
-
-func match_finished() -> bool:
-	return player_wins() == WINS_TO_FINISH or beaver_wins() == WINS_TO_FINISH
-
-
-func next_opening_side() -> int:
-	# A drawn round does not change who opens the replay.
-	return 1 if not round_results.is_empty() and round_results.back() == RoundResult.PLAYER else 0

@@ -3,6 +3,8 @@ extends Node3D
 signal stance_reached
 signal recovered
 
+enum FlightMode { TABLE, HEARTH, TO_TABLE }
+
 const Rails := preload("res://edge_rails.gd")
 const FOOT_TIP_LENGTH := 0.182
 const LEFT_SOLE := Vector3(0.074, 0.002, 0.124)
@@ -14,6 +16,9 @@ const HIT_PITCH := 0.28
 const FLIGHT_RESPONSE := 13.0
 const TURN_RESPONSE := 14.0
 const LANDING_CLEARANCE := 0.27
+const HEARTH_MODEL_SCALE := 0.67
+const HEARTH_IDLE_PERIOD := 7.4
+const HEARTH_SEAT_CONTACT := Vector3(0.0, 0.475, -0.045)
 ## Palm center in the rest pose, in skeleton space.
 const NOSE_HAND := Vector3(-0.655, 1.086, 0.138)
 const NOSE_HOVER_OFFSET := Vector3(-0.11, 0.70, 0.34)
@@ -71,6 +76,17 @@ var _nose_reaching := false
 var _nose_gripped := false
 var _nose_reach := 0.0
 var _nose_grip_offset := Vector3.ZERO
+var _flight_mode := FlightMode.TABLE
+var _table_model_scale: Vector3
+var _hearth_viewpoint := Vector3.ZERO
+var _hearth_center := Vector3.ZERO
+var _hearth_seat := Vector3.ZERO
+var _hearth_phase := 0.0
+var _departure := Transform3D.IDENTITY
+var _departure_body := Transform3D.IDENTITY
+var _departure_pose: Array[Quaternion] = []
+var _departure_age := 0.0
+var _departure_duration := 1.0
 
 
 func _ready() -> void:
@@ -103,6 +119,7 @@ func _ready() -> void:
 	shadow.top_level = true
 	_shadow_material = shadow.mesh.surface_get_material(0) as StandardMaterial3D
 	_home = global_transform
+	_table_model_scale = model.scale
 	_goal = _home
 	_board_center.y = _home.origin.y
 	_stage(_home, _rest_toe_at(_home), STAND_POSE, 0.0)
@@ -118,7 +135,15 @@ func _process(delta: float) -> void:
 	_clock = fposmod(_clock + delta, TAU)
 	var cadence := lerpf(1.75, 4.25, _flight) + 0.16 * sin(_clock * 3.0)
 	_wing_phase = fposmod(_wing_phase + TAU * cadence * delta, TAU)
-	_leg_phase = fposmod(_leg_phase + TAU * lerpf(1.0, 1.85, _flight) * delta, TAU)
+	var foot_cadence := lerpf(1.0, 1.85, _flight) if _flight_mode == FlightMode.TABLE else 0.49
+	_leg_phase = fposmod(_leg_phase + TAU * foot_cadence * delta, TAU)
+	match _flight_mode:
+		FlightMode.HEARTH:
+			_sit_by_hearth(delta)
+			return
+		FlightMode.TO_TABLE:
+			_fly_to_table(delta)
+			return
 	if _kicking and not _approaching_kick:
 		_update_look(_plant, delta)
 		return
@@ -132,6 +157,121 @@ func _process(delta: float) -> void:
 	if _approaching_kick and stance == _goal:
 		_approaching_kick = false
 		stance_reached.emit()
+
+
+func start_hearth_idle(viewpoint: Vector3, center: Vector3, seat: Vector3) -> void:
+	_flight_mode = FlightMode.HEARTH
+	_hearth_viewpoint = viewpoint
+	_hearth_center = center
+	_hearth_seat = seat
+	_hearth_phase = 0.0
+	_velocity = Vector3.ZERO
+	_load = 0.0
+	_landing = 0.0
+	_look = Vector2.ZERO
+	_flight = 0.0
+	model.scale = _table_model_scale * HEARTH_MODEL_SCALE
+	_sit_by_hearth(0.0)
+
+
+func depart_hearth(duration: float) -> void:
+	_flight_mode = FlightMode.TO_TABLE
+	_departure = _plant
+	_departure_body = global_transform
+	_departure_pose.clear()
+	for bone in _rig.get_bone_count():
+		_departure_pose.append(_rig.get_bone_pose_rotation(bone))
+	_departure_age = 0.0
+	_departure_duration = duration
+
+
+func _sit_by_hearth(delta: float) -> void:
+	_hearth_phase = fposmod(_hearth_phase + delta * TAU / HEARTH_IDLE_PERIOD, TAU)
+	var breath := sin(_hearth_phase * 2.0)
+	var swing := sin(_leg_phase)
+	var toward_view := _hearth_viewpoint - _hearth_seat
+	var yaw := clampf(atan2(toward_view.x, toward_view.z) + 0.59, 0.50, 0.83)
+	var facing := Basis(Vector3.UP, yaw)
+	_plant = Transform3D(facing, _hearth_seat)
+	var seat_offset := to_local(_rig.to_global(HEARTH_SEAT_CONTACT))
+	global_transform = Transform3D(facing, _hearth_seat - facing * seat_offset)
+
+	var glance := 0.20 + 0.68 * smoothstep(0.15, 0.94, cos(_hearth_phase - 1.30))
+	_look_target = _hearth_viewpoint.lerp(_hearth_center + Vector3.UP * 0.18, glance)
+	_update_look(global_transform, delta)
+	_gesture(_chest, Vector3(0.13 + breath * 0.030 + _look.x * 0.50, _look.y * 0.62, -0.052))
+	_gesture(_shoulders[0], Vector3(-0.18 + breath * 0.029, 0.08, 0.29))
+	_gesture(_shoulders[1], Vector3(-0.23, -0.09, -0.30 + breath * 0.027))
+	_pose_seated_leg(_right, -1.58, swing)
+	_pose_seated_leg(_left, -1.46, sin(_leg_phase - 0.81))
+	var wing := 0.042 * sin(_hearth_phase * 3.0)
+	_gesture(_wings[0], Vector3(-0.12, -0.38 + wing, -0.13))
+	_gesture(_wings[1], Vector3(-0.11, 0.39 - wing, 0.15))
+
+	shadow.visible = true
+	shadow.global_transform = Transform3D(facing.scaled(Vector3(0.65, 1.0, 0.50)),
+		_hearth_seat + Vector3(0.0, 0.004, -0.02))
+	_shadow_material.albedo_color.a = 0.72
+
+
+func _pose_seated_leg(leg: PackedInt32Array, thigh: float, swing: float) -> void:
+	_set_global_basis(leg[0], Basis(Vector3.RIGHT, thigh + swing * 0.026) * _rest_bases[leg[0]])
+	_set_global_basis(leg[1], Basis(Vector3.RIGHT, -0.33 + swing * 0.10) * _rest_bases[leg[1]])
+	_set_global_basis(leg[2], Basis(Vector3.RIGHT, 0.19 + swing * 0.10) * _rest_bases[leg[2]])
+
+
+
+func _fly_to_table(delta: float) -> void:
+	_departure_age += delta
+	var elapsed := minf(_departure_age / _departure_duration, 1.0)
+	if elapsed >= 1.0:
+		_flight_mode = FlightMode.TABLE
+		model.scale = _table_model_scale
+		_goal = _home
+		_lift = 0.0
+		_flight = 0.0
+		_turn_speed = 0.0
+		_look_target = Vector3.INF
+		_stage_stance(_home)
+		return
+
+	var travel := smoothstep(0.0, 1.0, elapsed)
+	var start := _departure.origin
+	var launch := start + Vector3(-0.35, 1.22, 2.7)
+	var approach := _home.origin + Vector3(2.3, 1.34, 0.5)
+	var position := start.bezier_interpolate(launch, approach, _home.origin, travel)
+	var tangent := start.bezier_derivative(launch, approach, _home.origin, travel)
+	var travel_yaw := atan2(tangent.x, tangent.z)
+	var turn := lerp_angle(_departure.basis.get_euler().y, travel_yaw, smoothstep(0.02, 0.27, elapsed))
+	var landing := smoothstep(0.66, 1.0, elapsed)
+	var yaw := lerp_angle(turn, _home.basis.get_euler().y, landing)
+	var attitude := Vector3(0.17 * sin(PI * elapsed), yaw, -0.20 * sin(PI * elapsed))
+	var stance := Transform3D(Basis.from_euler(attitude), position)
+	var scale_factor := lerpf(HEARTH_MODEL_SCALE, 1.0, smoothstep(0.12, 0.90, elapsed))
+	model.scale = _table_model_scale * scale_factor
+	_flight = (1.0 - landing) * 0.94
+	_lift = maxf(position.y - _board_center.y, 0.0)
+	_turn_speed = -5.0 * sin(PI * elapsed)
+	_look_target = _board_center + Vector3.UP * 0.40
+	_update_look(stance, delta)
+	_stage_hover(stance, scale_factor, 1.0 - landing)
+	var lift_off := smoothstep(0.0, 0.26, elapsed)
+	if lift_off < 1.0:
+		global_transform = _departure_body.interpolate_with(global_transform, lift_off)
+		for bone in _departure_pose.size():
+			var airborne := _rig.get_bone_pose_rotation(bone)
+			_rig.set_bone_pose_rotation(bone, _departure_pose[bone].slerp(airborne, lift_off))
+
+
+func _stage_hover(stance: Transform3D, scale_factor: float, weight: float) -> void:
+	var breath := sin(_clock * 2.0)
+	var shift := sin(_leg_phase)
+	var pose := STAND_POSE.lerp(Vector3(0.25 + 0.07 * breath, 0.09 + 0.08 * breath,
+		-0.30 + 0.19 * cos(_leg_phase - 0.85)), weight)
+	var toe := REST_TOE.lerp(Vector3(-0.125 + 0.031 * cos(_leg_phase),
+		0.039 + 0.028 * shift, -0.116 - 0.036 * shift), weight)
+	var pitch := (0.27 + 0.11 * cos(_leg_phase - 0.45)) * weight
+	_stage(stance, stance * (toe * scale_factor), pose, pitch, 0.63 * weight)
 
 
 func track_cursor(point: Vector3) -> void:
@@ -451,7 +591,8 @@ func _flap_wing(bone: int, side: float, phase: float, arm_swing: float, bank: fl
 func _place_shadow(stance: Transform3D) -> void:
 	var height := smoothstep(0.0, 0.58, stance.origin.y - _board_center.y)
 	var projected := stance.origin - stance.basis.x * 0.043 - stance.basis.z * 0.035
-	shadow.visible = not _nose_flight or (projected - _board_center).slide(Vector3.UP).length() < _board_radius
+	var over_table := (projected - _board_center).slide(Vector3.UP).length() < _board_radius
+	shadow.visible = (_flight_mode == FlightMode.TABLE and not _nose_flight) or over_table
 	projected.y = _board_center.y + 0.019
 	shadow.global_transform = Transform3D(stance.basis.scaled(Vector3.ONE * lerpf(1.0, 1.42, height)), projected)
 	_shadow_material.albedo_color.a = lerpf(1.0, 0.18, height)

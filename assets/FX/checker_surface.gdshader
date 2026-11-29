@@ -1,6 +1,7 @@
 shader_type spatial;
 
 #include "res://assets/FX/surface_flame.gdshaderinc"
+#include "res://assets/FX/checker_knockout_dissolve.gdshaderinc"
 
 uniform sampler2D wood_texture : source_color, hint_default_white, filter_linear_mipmap_anisotropic;
 uniform sampler2D surface_normal : hint_normal, filter_linear_mipmap_anisotropic;
@@ -11,20 +12,24 @@ uniform float metal = 0.0;
 uniform bool has_normal = false;
 uniform bool blue_flame = false;
 uniform bool electric = false;
-instance uniform float knockout_opacity = 1.0;
 instance uniform bool is_rim = false;
 instance uniform vec3 part_offset = vec3(0.0);
 
 varying vec3 surface_point;
 
 void vertex() {
+	knockout_uv = knockout_coordinates(VERTEX);
 	vec3 mesh_scale = vec3(length(MODEL_MATRIX[0].xyz), length(MODEL_MATRIX[1].xyz), length(MODEL_MATRIX[2].xyz));
 	vec3 point = VERTEX * mesh_scale;
 	surface_point = (is_rim ? vec3(point.x, point.z, -point.y) : point) + part_offset;
 }
 
 void fragment() {
-	ALPHA = knockout_opacity;
+	float visibility = knockout_visibility();
+	if (visibility <= 0.001) {
+		discard;
+	}
+	ALPHA = visibility;
 	ALPHA_HASH_SCALE = 1.0;
 	vec3 wood = base_color.rgb * texture(wood_texture, UV).rgb;
 	vec3 p = surface_point;

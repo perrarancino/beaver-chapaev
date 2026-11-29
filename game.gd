@@ -4,6 +4,11 @@ enum MarbleState { UNPLAYED, ACTIVE, WON, LOST }
 
 const Beaver := preload("res://beaver.gd")
 const Run := preload("res://checker_run.gd")
+const ShotPlanner := preload("res://checker_shot_planner.gd")
+const Profile := preload("res://checker_profile.gd")
+const Presentation := preload("res://checker_presentation.gd")
+const Props := preload("res://checker_props.gd")
+const BEAVER_SCENE := preload("res://beaver_opponent.tscn")
 const Rails := preload("res://edge_rails.gd")
 const BoardZones := preload("res://board_zones.gd")
 const Fairy := preload("res://assets/lilith/lilith.gd")
@@ -31,7 +36,18 @@ const MIN_RAIL_BOUNCE_SPEED := 0.025
 const CAMERA_SCROLL_STEP := 0.125
 const CAMERA_SCROLL_SPEED := 11.0
 const BOARD_ROTATION_SPEED := 0.006
-const INTRO_CAMERA_POSITION := Vector3(0.0, 2.2, 0.95)
+const OPENING_VIEW := 0.27
+const TABLE_FOV := 56.0
+const PUDDLE_CLEARANCE := 0.58
+const PURCHASED_RAIL_SLOTS := [1, 2]
+const FORMATION := [
+	Vector2(-1.34, 0.52), Vector2(-0.66, 0.62), Vector2(0.0, 0.78),
+	Vector2(0.66, 0.62), Vector2(1.34, 0.52),
+]
+const OPPONENTS := [Beaver.Opponent.ORIGINAL, Beaver.Opponent.BLUE, Beaver.Opponent.CHEF]
+const OPPONENT_DIFFICULTIES := [
+	ShotPlanner.Difficulty.TRAINING, ShotPlanner.Difficulty.STANDARD, ShotPlanner.Difficulty.EXPERT,
+]
 const BOARD_CAMERA_POSITION := Vector3(0.0, 4.35, 4.45)
 const FLOAT_HEIGHT := 0.27
 const FLOAT_RANGE := Checker.RADIUS * 6.0
@@ -43,10 +59,11 @@ const MIN_PULL_STRENGTH := 0.4
 const MAX_PULL_STRENGTH := 2.8
 const NOSE_HIT_RADII := Vector2(0.38, 0.23)
 var pieces: Array[Checker] = []
-var formations: Array[PackedVector3Array] = [PackedVector3Array(), PackedVector3Array()]
-var player_setup: Array[Checker.Icon] = []
-var enemy_setup: Array[Checker.Icon] = []
 var run := Run.new()
+var profile := Profile.new()
+var presentation := Presentation.new()
+
+
 var shot_knockouts: Array[bool] = [false, false]
 var contacts: Array[Array] = []
 var links: Array[Dictionary] = []
@@ -56,7 +73,7 @@ var aiming := false
 var drag_start := Vector2.ZERO
 var strike_offset := Vector3.ZERO
 var turn := 0 # 0 player, 1 beaver
-var phase := "intro":
+var phase := "menu":
 	set(value):
 		phase = value
 		var player_turn := _is_player_turn()
@@ -67,25 +84,33 @@ var rest_poses: Dictionary[Checker, Transform3D] = {}
 var phasing_piece: Checker
 var ghost_previous_position := Vector2.ZERO
 var ghost_contacts: Array[Checker] = []
-var shot_planner := preload("res://checker_shot_planner.gd").new()
+var shot_planner := ShotPlanner.new()
 var action_camera := preload("res://checker_action_camera.gd").new()
 var camera: Camera3D
 var beaver_camera_transform: Transform3D
 var board_camera_transform: Transform3D
 var camera_view := 0.0
 var camera_view_target := 0.0
-var intro_ui: Control
-var intro_transition: Tween
-var beaver_subtitle: Label
-var volume_control: HBoxContainer
+var hearth_camera_transform: Transform3D
+var hearth_fov: float
+var cursor_camera_offset := Vector2.ZERO
+var blink_top: ColorRect
+var blink_bottom: ColorRect
+var placement_hint: Label
+var placement_marker: MeshInstance3D
+var placement_material: StandardMaterial3D
+var pending_reward: Dictionary
+var reward_choices: Array[Dictionary] = []
+var reward_note := ""
+var reward_advances := false
+
+
 var round_hud: HBoxContainer
 var round_marbles: Array[TextureRect] = []
 var round_textures: Array[AtlasTexture] = []
 var score_label: Label
+var defeat_label: Label
 var score_popups := Control.new()
-var run_actions: CenterContainer
-var run_heading: Label
-var run_choices: VBoxContainer
 var preview: MeshInstance3D
 var preview_mesh := ImmediateMesh.new()
 var preview_material := StandardMaterial3D.new()
@@ -132,11 +157,21 @@ func _ready() -> void:
 	background_music.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
 	background_music.finished.connect(_play_next_music_track)
 	camera = $Camera3D
+	hearth_fov = camera.fov
 	action_camera.camera = camera
 	action_camera.room_bounds = ROOM_FLOOR
-	beaver_camera_transform = camera.transform
+	action_camera.fall_occluder = beaver
+	beaver_camera_transform = camera.transform.translated(Vector3(0.0, 0.10, 0.28))
 	board_camera_transform = Transform3D(Basis.IDENTITY, BOARD_CAMERA_POSITION).looking_at(
 		Vector3(0.0, BOARD_TOP, 0.0))
+	var hearth: Vector3 = $Izba/Hearth.global_position
+	hearth_camera_transform = Transform3D(Basis.IDENTITY,
+		hearth + Vector3(-0.20, 0.58, 3.25)).looking_at(hearth + Vector3(0.47, 0.205, 0.0))
+	profile.load_progress()
+	camera.add_child(presentation)
+	presentation.setup(camera, profile, $Izba/Hearth/Firelight)
+	presentation.play_requested.connect(_start_run)
+	presentation.reward_selected.connect(_choose_reward)
 	if OS.has_feature("web"):
 		# The room still receives shadows from the board, pieces and beaver.
 		for mesh: MeshInstance3D in $Izba.find_children("*", "MeshInstance3D", true, false):
@@ -154,16 +189,11 @@ func _ready() -> void:
 	board_pivot.add_child(zones)
 	board_pivot.add_child(strike_effects)
 	board_pivot.add_child(blast_effects)
-	beaver_voice.subtitle_changed.connect(_set_beaver_subtitle)
 	get_window().focus_exited.connect(_end_player_drag)
-	for piece: Checker in $StartingPieces.get_children():
-		formations[piece.side].append(piece.position)
-		if piece.side == 0:
-			player_setup.append(piece.icon)
-		else:
-			enemy_setup.append(piece.icon)
-		piece.queue_free()
-	_play_intro.call_deferred()
+	_build_placement_marker()
+	_show_menu("")
+
+
 	if OS.has_feature("web") and not ResourceLoader.exists(MUSIC_TRACKS[0]):
 		_prepare_next_music_track.call_deferred()
 
@@ -191,13 +221,6 @@ func _schedule_lamp_flicker(set_level: Callable) -> void:
 	flicker.tween_method(set_level, 0.86, 1.0, 0.14)
 	flicker.finished.connect(_schedule_lamp_flicker.bind(set_level), CONNECT_ONE_SHOT)
 
-func _material(color: Color, roughness := 0.8, metallic := 0.0) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = color
-	m.roughness = roughness
-	m.metallic = metallic
-	return m
-
 func _label(parent: Control, text_value: String, size: int, color: Color) -> Label:
 	var l := Label.new()
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -216,13 +239,37 @@ func _build_ui() -> void:
 	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(root)
-	_build_intro_ui(root)
-	_build_volume_control(root)
 	_build_score_hud(root)
-	_build_run_actions(root)
 	_build_round_hud(root)
-	root.resized.connect(_position_top_hud.bind(root))
-	score_label.minimum_size_changed.connect(_position_top_hud.bind(root))
+	placement_hint = _label(root, "", 20, Color("ffefd2"))
+	placement_hint.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+	placement_hint.offset_top = -84
+	placement_hint.offset_bottom = -18
+	placement_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	placement_hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	placement_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	placement_hint.hide()
+	var eyelids := CanvasLayer.new()
+	eyelids.layer = 12
+	add_child(eyelids)
+	blink_top = _eyelid(eyelids, false)
+	blink_bottom = _eyelid(eyelids, true)
+
+
+func _eyelid(layer: CanvasLayer, bottom: bool) -> ColorRect:
+	var lid := ColorRect.new()
+	lid.color = Color("100b09")
+	lid.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(lid)
+	lid.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE if bottom else Control.PRESET_TOP_WIDE)
+	return lid
+
+
+func _set_blink(progress: float) -> void:
+	var height := ceilf(get_viewport().get_visible_rect().size.y * 0.5) * progress
+	blink_top.offset_bottom = height
+	blink_bottom.offset_top = -height
+
 
 
 func _build_round_hud(root: Control) -> void:
@@ -252,42 +299,36 @@ func _build_round_hud(root: Control) -> void:
 
 	round_hud.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT, Control.PRESET_MODE_MINSIZE, 16)
 	round_hud.hide()
+	defeat_label = _label(root, "", 16, Color("ffdbac"))
+	defeat_label.position = Vector2(17, 59)
+	defeat_label.hide()
 
 
 func _refresh_round_hud(active: bool) -> void:
-	var resolved := run.round_results.size()
+	var cleared := run.victories()
+	var defeats := run.defeats()
 	for i in round_marbles.size():
 		var state := MarbleState.UNPLAYED
-		if i < resolved:
-			state = MarbleState.WON if run.round_results[i] == Run.RoundResult.PLAYER else MarbleState.LOST
-		elif i == resolved and active:
-			state = MarbleState.ACTIVE
+		if i < cleared:
+			state = MarbleState.WON
+		elif i == cleared:
+			if defeats >= Run.MAX_DEFEATS:
+				state = MarbleState.LOST
+			elif active:
+				state = MarbleState.ACTIVE
 		round_marbles[i].texture = round_textures[state]
+	defeat_label.text = "Поражения  %d/%d" % [defeats, Run.MAX_DEFEATS]
 
 
-func _position_top_hud(root: Control) -> void:
-	var round_size := round_hud.get_combined_minimum_size()
-	var volume_size := volume_control.get_combined_minimum_size()
-	var score_size := score_label.get_combined_minimum_size()
-	var side_space := (root.size.x - score_size.x) * 0.5 - 28.0
-	var second_row := score_label.position.y + score_size.y + 12.0
-	var round_fits := round_size.x <= side_space
-	var volume_fits := volume_size.x <= side_space
-	round_hud.position.y = 16.0 if round_fits else second_row
-	volume_control.position.y = 16.0 if volume_fits else second_row
-	volume_control.position.y += (round_size.y - volume_size.y) * 0.5
-	if not round_fits and not volume_fits and root.size.x < round_size.x + volume_size.x + 44.0:
-		volume_control.position.y = round_hud.position.y + round_size.y + 12.0
 
 func _build_score_hud(root: Control) -> void:
 	root.add_child(score_popups)
 	score_popups.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	score_popups.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	score_label = _label(root, "", 23, Color("fff1d5"))
-	score_label.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
-	score_label.offset_top = 22
-	score_label.offset_bottom = 22
-	score_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	score_label.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_MINSIZE, 22)
+	score_label.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	score_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	score_label.hide()
 
 
@@ -337,54 +378,6 @@ func _position_score_popup(progress: float, popup: Label, origin: Vector3, drift
 	center = center.clamp(Vector2(margin.x, top), area - margin)
 	popup.position = center - popup.pivot_offset
 
-
-func _build_intro_ui(root: Control) -> void:
-	intro_ui = Control.new()
-	intro_ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.add_child(intro_ui)
-	intro_ui.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	var title := _label(intro_ui, "Ч А П А Е В  /  Б О Б Ё Р", 24, Color("f0d5a7"))
-	title.position = Vector2(28, 22)
-	beaver_subtitle = _label(intro_ui, "", 25, Color("f3ddbb"))
-	beaver_subtitle.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
-	beaver_subtitle.offset_left = 20
-	beaver_subtitle.offset_right = -20
-	beaver_subtitle.offset_top = -112
-	beaver_subtitle.offset_bottom = -32
-	beaver_subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	beaver_subtitle.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	beaver_subtitle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	beaver_subtitle.add_theme_color_override("font_shadow_color", Color(0.02, 0.015, 0.013, 0.9))
-	beaver_subtitle.add_theme_constant_override("shadow_offset_y", 2)
-	var skip_hint := _label(intro_ui, "Пробел — пропустить", 15, Color("d6c3a2"))
-	skip_hint.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
-	skip_hint.offset_top = -29
-	skip_hint.offset_bottom = -5
-	skip_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	skip_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
-
-func _build_volume_control(root: Control) -> void:
-	volume_control = HBoxContainer.new()
-	volume_control.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	volume_control.add_theme_constant_override("separation", 12)
-	root.add_child(volume_control)
-	_label(volume_control, "Громкость", 16, Color("f5dfb8"))
-	var slider := HSlider.new()
-	slider.name = &"Volume"
-	slider.mouse_force_pass_scroll_events = false
-	slider.custom_minimum_size.x = 116
-	slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	slider.step = 1.0
-	slider.value = 0.0 if AudioServer.is_bus_mute(0) else db_to_linear(AudioServer.get_bus_volume_db(0)) * 100.0
-	slider.value_changed.connect(_set_master_volume)
-	volume_control.add_child(slider)
-	volume_control.set_anchors_and_offsets_preset(
-		Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_MINSIZE, 16)
-	volume_control.hide()
-
-func _set_master_volume(percent: float) -> void:
-	AudioServer.set_bus_volume_db(0, linear_to_db(maxf(percent / 100.0, 0.001)))
-	AudioServer.set_bus_mute(0, is_zero_approx(percent))
 
 func _start_background_music() -> void:
 	music_started = true
@@ -458,125 +451,61 @@ func _music_track_ready(track: AudioStream) -> void:
 	if music_started and not background_music.playing:
 		_play_next_music_track()
 
-func _play_intro() -> void:
-	if phase != "intro":
-		return
-	var camera_position := INTRO_CAMERA_POSITION
-	if beaver.opponent == Beaver.Opponent.CHEF:
-		camera_position.z += 0.70
-	camera.transform = Transform3D(Basis.IDENTITY, camera_position).looking_at(beaver.face_center())
-	beaver.addressing_player = true
-	if OS.has_feature("web"):
-		# Browsers need a player gesture to unlock audio.
-		var button := _text_button("Начать")
-		intro_ui.add_child(button)
-		button.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
-		button.offset_left = -80
-		button.offset_right = 80
-		button.offset_top = -94
-		button.offset_bottom = -50
-		button.grab_focus()
-		button.pressed.connect(func() -> void:
-			button.queue_free()
-			_speak_intro(), CONNECT_ONE_SHOT)
-	else:
-		_speak_intro()
-
-func _speak_intro() -> void:
-	_start_background_music()
-	await beaver_voice.speak(&"intro")
-	if phase != "intro":
-		return
-	_end_nose_drag()
-	intro_transition = create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	intro_transition.tween_property(camera, "transform", beaver_camera_transform, 0.45)
-	intro_transition.finished.connect(_finish_intro, CONNECT_ONE_SHOT)
-
-func _finish_intro() -> void:
-	_end_nose_drag()
-	camera.transform = beaver_camera_transform
-	beaver.addressing_player = false
-	beaver_voice.subtitle_changed.disconnect(_set_beaver_subtitle)
-	intro_ui.queue_free()
-	volume_control.show()
-	_start_run()
-
-func _skip_intro() -> void:
-	_start_background_music()
-	if intro_transition and intro_transition.is_running():
-		intro_transition.kill()
-	_finish_intro()
-	beaver_voice.skip_line()
-
-func _build_run_actions(root: Control) -> void:
-	run_actions = CenterContainer.new()
-	run_actions.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.add_child(run_actions)
-	run_actions.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	var stack := VBoxContainer.new()
-	stack.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	stack.add_theme_constant_override("separation", 10)
-	run_actions.add_child(stack)
-	run_heading = _label(stack, "", 27, Color("fff0d1"))
-	run_heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	run_choices = VBoxContainer.new()
-	run_choices.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	run_choices.add_theme_constant_override("separation", 8)
-	stack.add_child(run_choices)
-	run_actions.hide()
-
-func _text_button(title: String) -> Button:
-	var button := Button.new()
-	button.text = title
-	button.custom_minimum_size.y = 40
-	button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	button.add_theme_font_size_override("font_size", 20)
-	button.add_theme_color_override("font_color", Color("f8f3e6"))
-	button.add_theme_color_override("font_hover_color", Color("9ef0ff"))
-	button.add_theme_color_override("font_focus_color", Color("ffe9a6"))
-	button.add_theme_color_override("font_outline_color", Color("0b1019"))
-	button.add_theme_constant_override("outline_size", 8)
-	var empty := StyleBoxEmpty.new()
-	for style in ["normal", "hover", "pressed", "hover_pressed", "focus"]:
-		button.add_theme_stylebox_override(style, empty)
-	return button
-
-func _choice_button(title: String, detail: String, action: Callable) -> void:
-	var button := _text_button(title)
-	button.pressed.connect(action)
-	run_choices.add_child(button)
-	if run_choices.get_child_count() == 1:
-		button.grab_focus()
-	if not detail.is_empty():
-		var caption := _label(run_choices, detail, 14, Color("e4edf4"))
-		caption.custom_minimum_size.x = 420
-		caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		caption.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-
-func _show_run_actions(title: String) -> void:
-	_clear_score_popups()
-	for child in run_choices.get_children():
-		run_choices.remove_child(child)
-		child.queue_free()
-	run_heading.text = title
-	run_heading.visible = not title.is_empty()
-	run_actions.show()
-
 func _clear_score_popups() -> void:
 	for popup in score_popups.get_children():
 		popup.hide()
 		popup.queue_free()
 
-func _start_run() -> void:
-	run.start(player_setup, rng)
-	score_label.show()
-	round_hud.show()
-	_refresh_score()
-	_position_top_hud(round_hud.get_parent() as Control)
-	_new_round()
+func _show_menu(notice: String) -> void:
+	phase = "menu"
+	cursor_camera_offset = Vector2.ZERO
+	camera.transform = hearth_camera_transform
+	camera.fov = hearth_fov
+	beaver.hide()
+	lilith.start_hearth_idle(hearth_camera_transform.origin, $Izba/Hearth.global_position, $Izba/FairySeat.global_position)
+	presentation.show_menu(notice)
 
-func _set_beaver_subtitle(text: String) -> void:
-	beaver_subtitle.text = "" if text.is_empty() else "«%s»" % text
+
+func _start_run() -> void:
+	if phase != "menu":
+		return
+	phase = "transition"
+	_start_background_music()
+	presentation.leave_menu()
+	var formation := PackedVector3Array()
+	for point: Vector2 in FORMATION:
+		formation.append(Vector3(point.x, PIECE_Y, point.y))
+	run.start(formation)
+	board_pivot.rotation.y = 0.0
+	_switch_opponent(1)
+	beaver.show()
+	lilith.depart_hearth(1.06)
+	_prepare_round(1)
+	_refresh_score()
+	_refresh_round_hud(true)
+	camera_view = OPENING_VIEW
+	camera_view_target = OPENING_VIEW
+	cursor_camera_offset = Vector2.ZERO
+	var flight := create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+	flight.tween_property(camera, "transform", _table_camera_transform(), 1.12)
+	flight.parallel().tween_property(camera, "fov", TABLE_FOV, 1.12)
+	await flight.finished
+	_begin_turn()
+
+
+func _switch_opponent(stage: int) -> void:
+	var opponent: Beaver.Opponent = OPPONENTS[stage - 1]
+	if beaver.opponent == opponent:
+		return
+	var next := BEAVER_SCENE.instantiate() as Beaver
+	next.opponent = opponent
+	remove_child(beaver)
+	beaver.queue_free()
+	add_child(next)
+	beaver = next
+	beaver_voice = next.get_node("Voice")
+	action_camera.fall_occluder = next
+
 
 
 func _exit_tree() -> void:
@@ -584,23 +513,36 @@ func _exit_tree() -> void:
 	action_camera.restore()
 
 
+func _table_camera_transform() -> Transform3D:
+	return beaver_camera_transform.interpolate_with(board_camera_transform, camera_view)
+
+
 func _update_camera(delta: float) -> void:
 	if action_camera.mode != action_camera.Mode.IDLE:
 		action_camera.update(delta)
 		return
-	if camera_view == camera_view_target:
+	if phase == "transition":
 		return
-	camera_view = lerpf(camera_view, camera_view_target, 1.0 - exp(-CAMERA_SCROLL_SPEED * delta))
-	if is_equal_approx(camera_view, camera_view_target):
-		camera_view = camera_view_target
-	camera.transform = beaver_camera_transform.interpolate_with(board_camera_transform, camera_view)
+	var area := get_viewport().get_visible_rect()
+	var cursor := get_viewport().get_mouse_position()
+	var blend := 1.0 - exp(-CAMERA_SCROLL_SPEED * delta)
+	camera_view = lerpf(camera_view, camera_view_target, blend)
+	if not (aiming or orbiting or nose_dragging):
+		var target := Vector2.ZERO
+		if area.has_point(cursor) and get_window().has_focus():
+			target = ((cursor - area.get_center()) * 2.0 / area.size).limit_length()
+		cursor_camera_offset = cursor_camera_offset.lerp(target, blend)
+	var base := hearth_camera_transform if phase == "menu" else _table_camera_transform()
+	var drift := cursor_camera_offset
+	base = base.translated_local(Vector3(drift.x * 0.095, -drift.y * 0.065, 0))
+	base = base.rotated_local(Vector3.UP, -drift.x * 0.014)
+	camera.transform = base.rotated_local(Vector3.RIGHT, -drift.y * 0.012)
 	if aiming:
-		_draw_aim(_aim_vector(get_viewport().get_mouse_position()))
+		_draw_aim(_aim_vector(cursor))
 
 
-func _new_round() -> void:
+func _clear_round() -> void:
 	_clear_score_popups()
-	run.begin_player_turn()
 	action_camera.new_shot()
 	_end_player_drag()
 	_clear_links()
@@ -615,22 +557,28 @@ func _new_round() -> void:
 	effects_mesh.clear_surfaces()
 	checker_trails.clear()
 	strike_effects.clear()
-	for p in pieces:
-		if is_instance_valid(p): p.queue_free()
+	for piece in pieces:
+		board_pivot.remove_child(piece)
+		piece.queue_free()
 	pieces.clear()
-	var enemy_roster := run.enemies(enemy_setup)
-	var starting_positions := PackedVector2Array()
-	for side in 2:
-		var roster := run.roster if side == 0 else enemy_roster
-		for slot in formations[side].size():
-			var point := formations[side][slot]
-			_make_piece(side, roster[slot], point, slot)
-			starting_positions.append(Vector2(point.x, point.z))
-	zones.populate(rng, BOARD_TOP, starting_positions)
-	turn = run.next_opening_side()
-	_refresh_round_hud(true)
-	run_actions.hide()
-	_begin_turn()
+	zones.clear()
+
+
+func _prepare_round(stage: int) -> void:
+	_clear_round()
+	run.begin_player_turn()
+	rails.set_slots(run.rail_slots)
+	for puddle in run.puddles:
+		zones.add_field(puddle.effect, puddle.position, puddle.angle)
+	for slot in run.positions.size():
+		_make_piece(0, run.roster[slot], run.positions[slot], slot)
+	var enemies := run.enemies(stage, FORMATION.size())
+	for slot in FORMATION.size():
+		var point: Vector2 = FORMATION[slot]
+		_make_piece(1, enemies[slot], Vector3(point.x, PIECE_Y, -point.y), slot)
+	turn = 0
+
+
 
 func _make_piece(side: int, icon: Checker.Icon, pos: Vector3, slot: int) -> Checker:
 	var scene := LIGHT_PIECE if side == 0 else DARK_PIECE
@@ -650,11 +598,15 @@ func _input(event: InputEvent) -> void:
 		if not event.echo:
 			action_camera.skip()
 		return
-	if phase == "intro" and event is InputEventKey and event.keycode == KEY_SPACE and event.pressed:
-		get_viewport().set_input_as_handled()
-		if not event.echo:
-			_skip_intro()
-		return
+	if event is InputEventKey and event.keycode == KEY_ESCAPE and event.pressed and not event.echo:
+		if presentation.handle_input(event):
+			get_viewport().set_input_as_handled()
+			return
+		if phase == "placement":
+			_cancel_placement()
+			get_viewport().set_input_as_handled()
+			return
+
 	# A drag can end over the volume control.
 	if nose_dragging and event is InputEventMouse:
 		if event is InputEventMouseMotion:
@@ -700,6 +652,17 @@ func _is_player_turn() -> bool:
 	return phase == "aim" and turn == 0
 
 func _unhandled_input(event: InputEvent) -> void:
+	if presentation.handle_input(event):
+		get_viewport().set_input_as_handled()
+		return
+	if phase == "placement":
+		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+			if not _place_reward(event.position):
+				placement_hint.text = _placement_message() + "\nПопробуй другое место."
+			get_viewport().set_input_as_handled()
+		return
+	if phase in ["menu", "transition", "reward", "reward_transition", "round_end"]:
+		return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
 		if _can_drag_nose():
 			var nose := beaver.nose_transform()
@@ -709,8 +672,6 @@ func _unhandled_input(event: InputEvent) -> void:
 				nose_drag_anchor = nose.origin
 				get_viewport().set_input_as_handled()
 				return
-	if phase == "intro":
-		return
 	if (event is InputEventMouseButton and event.pressed
 			and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]):
 		var direction := 1.0 if event.button_index == MOUSE_BUTTON_WHEEL_UP else -1.0
@@ -736,8 +697,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _can_drag_nose() -> bool:
-	var intro_closeup := phase == "intro" and (intro_transition == null or not intro_transition.is_running())
-	return ((intro_closeup or _is_player_turn()) and action_camera.mode == action_camera.Mode.IDLE
+	return (_is_player_turn() and action_camera.mode == action_camera.Mode.IDLE
 		and not aiming and not orbiting and beaver.can_grab_nose())
 
 
@@ -1033,7 +993,7 @@ func _update_lilith() -> void:
 	if _update_nose_drag(cursor):
 		return
 	var look_target := Vector3.INF
-	if phase != "intro" and action_camera.mode == action_camera.Mode.IDLE and viewport.get_visible_rect().has_point(cursor):
+	if phase not in ["menu", "transition"] and action_camera.mode == action_camera.Mode.IDLE and viewport.get_visible_rect().has_point(cursor):
 		var hit: Variant = Plane(Vector3.UP, BOARD_TOP + 0.56).intersects_ray(
 			camera.project_ray_origin(cursor), camera.project_ray_normal(cursor))
 		if hit != null:
@@ -1270,8 +1230,7 @@ func _tick_effects(delta: float) -> bool:
 	var armed := false
 	for piece in pieces:
 		if piece.fuse >= 0.0 and not piece.teleport_dropping:
-			piece.fuse -= delta
-			if piece.fuse <= 0.0:
+			if piece.tick_fuse(delta):
 				_explode(piece)
 			else:
 				armed = true
@@ -1283,8 +1242,7 @@ func _tick_effects(delta: float) -> bool:
 	return armed or not lightning.is_empty()
 
 func _explode(bomb: Checker) -> void:
-	bomb.fuse = -1.0
-	bomb.exploded = true
+	bomb.finish_fuse()
 	var center := _on_board(bomb.fuse_origin if bomb.falling else bomb.global_position)
 	var blast := CheckerBlast.new()
 	blast.position = board_pivot.to_local(center) + Vector3.UP * 0.038
@@ -1339,7 +1297,12 @@ func _find_lightning_target(origin: Vector3, source_side: int, seen: Array) -> C
 
 func _process(delta: float) -> void:
 	_update_camera(delta)
-	_update_lilith()
+	if phase != "menu":
+		_update_lilith()
+	var cursor := get_viewport().get_mouse_position()
+	presentation.update(delta, cursor)
+	if phase == "placement":
+		_update_placement_marker(cursor)
 	checker_trails.update_trails(delta, pieces, phase == "moving")
 	for link in links:
 		_update_sticky_slime(link)
@@ -1739,63 +1702,245 @@ func _finish_shot() -> void:
 	run.finish_turn(turn == 0)
 	contacts.clear()
 	var counts := [0, 0]
-	for p in pieces:
-		p.stop_motion()
-		counts[p.side] += 1
+	for piece in pieces:
+		piece.stop_motion()
+		counts[piece.side] += 1
 	if counts[0] == 0 or counts[1] == 0:
 		phase = "round_end"
-		var result := Run.RoundResult.DRAW
-		var result_cue := &"draw"
 		if counts[0] > 0:
-			result = Run.RoundResult.PLAYER
-			result_cue = &"lose"
+			_resolve_round(Run.RoundResult.PLAYER)
 		elif counts[1] > 0:
-			result = Run.RoundResult.BEAVER
-			result_cue = &"win"
-		run.finish_round(result)
-		_refresh_round_hud(result == Run.RoundResult.DRAW)
-		await beaver_voice.speak(result_cue)
-		_offer_next_round(result)
+			_resolve_round(Run.RoundResult.BEAVER)
+		else:
+			_resolve_round(Run.RoundResult.DRAW)
 		return
 	turn = 1 - turn
 	_begin_turn()
 
 
 func _begin_turn() -> void:
+	score_label.show()
+	round_hud.show()
+	defeat_label.show()
 	_start_zone_turn()
 	phase = "aim"
 	if turn == 1:
 		await get_tree().create_timer(0.38).timeout
-		if phase == "aim" and turn == 1: _bot_shoot()
+		if phase == "aim" and turn == 1:
+			_bot_shoot()
 
 
-func _offer_next_round(result: Run.RoundResult) -> void:
-	if run.match_finished():
-		_show_run_actions("")
-		_choice_button("Новый матч", "", _start_run)
+func _resolve_round(result: Run.RoundResult) -> void:
+	run.finish_round(result)
+	_refresh_round_hud(result == Run.RoundResult.DRAW)
+	if result == Run.RoundResult.DRAW:
+		await _advance_with_blink(false)
 		return
-	if result != Run.RoundResult.PLAYER:
-		_new_round()
-		return
-	var rewards := run.offer()
-	if rewards.is_empty():
-		_new_round()
-		return
+
+	reward_advances = result == Run.RoundResult.PLAYER
+	if reward_advances:
+		var earned := profile.reward_for_win(run.stage)
+		reward_note = "+%d монет" % earned
+		if run.stage == Run.ROUNDS_PER_MATCH:
+			await _return_to_menu("Победа! " + reward_note)
+			return
+	else:
+		if run.defeats() >= Run.MAX_DEFEATS:
+			await _return_to_menu("Два поражения")
+			return
+		reward_note = "Поражение %d/%d · Реванш" % [run.defeats(), Run.MAX_DEFEATS]
+
+	reward_choices = run.offer(profile.abilities(), profile.potions(), rng)
+	_show_rewards()
+
+
+func _show_rewards() -> void:
 	phase = "reward"
-	_show_run_actions("Выбери шашку")
-	for icon in rewards:
-		_choice_button(Checker.ICON_NAMES[icon], Checker.ICON_DETAILS[icon], _choose_reward.bind(icon))
+	score_label.hide()
+	round_hud.hide()
+	defeat_label.hide()
+	await presentation.show_rewards(reward_choices, reward_note)
 
-func _choose_reward(icon: Checker.Icon) -> void:
-	if phase == "reward":
-		run.choose(icon)
-		_new_round()
+
+
+func _choose_reward(index: int) -> void:
+	if phase != "reward" or index < 0 or index >= reward_choices.size():
+		return
+	phase = "reward_transition"
+	pending_reward = reward_choices[index]
+	if pending_reward.kind == Run.Reward.RAIL:
+		run.rail_slots.append(PURCHASED_RAIL_SLOTS[run.rail_slots.size()])
+		pending_reward = {}
+		await presentation.hide_rewards()
+		await _advance_with_blink(reward_advances)
+		return
+	_prepare_round(run.stage + int(reward_advances))
+	camera_view_target = 0.89
+	await presentation.hide_rewards()
+	phase = "placement"
+	placement_hint.text = _placement_message()
+	placement_hint.show()
+	if pending_reward.kind == Run.Reward.ABILITY:
+		for piece in pieces:
+			piece.show_turn_aura(true)
+
+
+func _build_placement_marker() -> void:
+	var ring := TorusMesh.new()
+	ring.inner_radius = 0.88
+	ring.outer_radius = 1.0
+	ring.rings = 32
+	ring.ring_segments = 12
+	placement_material = StandardMaterial3D.new()
+	placement_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	placement_marker = Props.mesh(board_pivot, ring, placement_material, Vector3.ZERO)
+	placement_marker.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	placement_marker.hide()
+
+
+func _placement_message() -> String:
+	match pending_reward.kind:
+		Run.Reward.ABILITY:
+			return "Выбери свою шашку для усиления · Esc — к наградам"
+		Run.Reward.PUDDLE:
+			return "Выбери свободное место для лужи · Esc — к наградам"
+		_:
+			return "Щёлкни по свободному месту на своей половине · Esc — к наградам"
+
+
+func _table_point(cursor: Vector2) -> Variant:
+	var top := Plane(Vector3.UP, board_pivot.global_position.y + TABLE_TOP)
+	var world: Variant = top.intersects_ray(camera.project_ray_origin(cursor), camera.project_ray_normal(cursor))
+	return board_pivot.to_local(world) if world != null else null
+
+
+func _placement_space_clear(point: Vector3, puddle: bool) -> bool:
+	var radius := PUDDLE_CLEARANCE if puddle else Checker.RADIUS
+	if _is_outside_board(point, radius + 0.10) or rails.overlaps_disc(point, radius + 0.03):
+		return false
+	if not puddle and point.z < 0.18:
+		return false
+	for piece in pieces:
+		var separation := radius + piece.radius + 0.11
+		if point.slide(Vector3.UP).distance_to(piece.position.slide(Vector3.UP)) < separation:
+			return false
+	for field in zones.fields:
+		if Vector2(point.x, point.z).distance_to(field.center) < radius + PUDDLE_CLEARANCE + 0.03:
+			return false
+	return true
+
+
+func _upgrade_target(cursor: Vector2) -> Checker:
+	var piece := _piece_hit(cursor).get("collider") as Checker
+	if piece and piece.side == 0 and piece.icon != pending_reward.effect:
+		return piece
+	return null
+
+
+func _update_placement_marker(cursor: Vector2) -> void:
+	var point: Variant
+	var radius := Checker.RADIUS + 0.05
+	var valid := false
+	if pending_reward.kind == Run.Reward.ABILITY:
+		var target := _upgrade_target(cursor)
+		if target:
+			point = target.position
+			valid = true
+	else:
+		var puddle: bool = pending_reward.kind == Run.Reward.PUDDLE
+		radius = PUDDLE_CLEARANCE if puddle else radius
+		point = _table_point(cursor)
+		if point != null and not _is_outside_board(point, 0.0):
+			valid = _placement_space_clear(point, puddle)
+		else:
+			point = null
+	placement_marker.visible = point != null
+	if point != null:
+		placement_marker.position = Vector3(point.x, TABLE_TOP + 0.015, point.z)
+		placement_marker.scale = Vector3(radius, 0.12, radius)
+		placement_material.albedo_color = Color("a6efa4") if valid else Color("e27660")
+	Input.set_default_cursor_shape(Input.CURSOR_POINTING_HAND if valid else Input.CURSOR_ARROW)
+
+
+func _place_reward(cursor: Vector2) -> bool:
+	if pending_reward.kind == Run.Reward.ABILITY:
+		var piece := _upgrade_target(cursor)
+		if not piece:
+			return false
+		run.roster[piece.slot] = pending_reward.effect
+	else:
+		var puddle: bool = pending_reward.kind == Run.Reward.PUDDLE
+		var hit: Variant = _table_point(cursor)
+		if hit == null or not _placement_space_clear(hit, puddle):
+			return false
+		var point: Vector3 = hit
+		if puddle:
+			run.puddles.append({"effect": pending_reward.effect, "position": point, "angle": rng.randf_range(0.0, TAU)})
+		else:
+			run.positions.append(Vector3(point.x, PIECE_Y, point.z))
+			run.roster.append(Checker.Icon.NONE)
+	_leave_placement()
+	_advance_with_blink(reward_advances)
+	return true
+
+
+func _leave_placement() -> void:
+	placement_marker.hide()
+	placement_hint.hide()
+	pending_reward = {}
+	for piece in pieces:
+		piece.show_turn_aura(false)
+	Input.set_default_cursor_shape(Input.CURSOR_ARROW)
+
+
+func _cancel_placement() -> void:
+	_leave_placement()
+	_show_rewards()
+
+
+func _advance_with_blink(next_opponent: bool) -> void:
+	phase = "transition"
+	await _blink(true)
+	if next_opponent:
+		run.stage += 1
+		_switch_opponent(run.stage)
+	_prepare_round(run.stage)
+	camera_view = OPENING_VIEW
+	camera_view_target = OPENING_VIEW
+	cursor_camera_offset = Vector2.ZERO
+	camera.transform = _table_camera_transform()
+	_refresh_round_hud(true)
+	await _blink(false)
+	_begin_turn()
+
+
+func _return_to_menu(notice: String) -> void:
+	phase = "transition"
+	await get_tree().create_timer(0.40).timeout
+	await _blink(true)
+	_clear_round()
+	rails.set_slots([])
+	score_label.hide()
+	round_hud.hide()
+	defeat_label.hide()
+	_show_menu(notice)
+	await _blink(false)
+
+
+func _blink(closing: bool) -> void:
+	var motion := create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	motion.tween_method(_set_blink, 0.0 if closing else 1.0, 1.0 if closing else 0.0,
+		0.18 if closing else 0.24)
+	await motion.finished
+
+
 
 func _bot_shoot() -> void:
 	phase = "windup"
 	await beaver.wait_for_stance()
+	var difficulty: ShotPlanner.Difficulty = OPPONENT_DIFFICULTIES[run.stage - 1]
 	var shot := await shot_planner.choose(beaver, board_pivot, rails, zones, pieces,
-		SHOT_IMPULSE, minf(2.5 + (run.stage - 1) * 0.04, MAX_PULL_STRENGTH), run.completed_turns)
+		SHOT_IMPULSE, difficulty, run.completed_turns, rng)
 	if shot == null:
 		_begin_shot_resolution()
 		return

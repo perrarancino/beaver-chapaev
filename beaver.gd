@@ -11,7 +11,11 @@ const CHEF_BEAVER_MATERIAL := "res://assets/beaver/chef/beaver_material.tres"
 const EYE_SHADER := preload("res://assets/beaver/beaver_eye.gdshader")
 const IDLE_PAW_DIRECTION := Vector3(0, -0.985, 0.173)
 const SHOULDER_OFFSET := 1.31
-const MAX_ARM_EXTENSION := 0.25
+const MAX_ARM_EXTENSION := 0.62
+const TABLE_RADIUS := preload("res://edge_rails.gd").TABLE_RADIUS
+# Room for the animated torso and feet beyond the tabletop rim.
+const MIN_STANCE_RADIUS := TABLE_RADIUS + 1.79
+const MAX_STANCE_YAW := 0.83
 
 const STEP_SPACING := 1.12
 const STEP_HEIGHT := 0.22
@@ -40,7 +44,7 @@ var addressing_player := false
 var _model: Node3D
 var _rig: Skeleton3D
 var _body: MeshInstance3D
-var opponent := Opponent.ORIGINAL
+@export var opponent := Opponent.ORIGINAL
 
 var _arms: Array[PackedInt32Array] = []
 var _shoulders := PackedInt32Array()
@@ -94,7 +98,6 @@ func _ready() -> void:
 	var material_path := BEAVER_MATERIAL
 	var sole_offset := 0.156
 	if not Engine.is_editor_hint():
-		opponent = randi_range(0, Opponent.size() - 1) as Opponent
 		_voice.select_opponent(opponent)
 	match opponent:
 		Opponent.BLUE:
@@ -123,8 +126,8 @@ func _ready() -> void:
 	_waist = _rig.find_bone("Spine1")
 	_waist_rest_inverse = _rig.get_bone_global_rest(_waist).affine_inverse()
 	_home = position
-	_home_stance = Vector3(0.0, -_home.z, 0.0)
-	_stance = _home_stance
+	_home_stance = Vector3(0.0, maxf(-_home.z, MIN_STANCE_RADIUS), 0.0)
+	_stand_at(_home_stance)
 	_spine = _rig.find_bone("Spine")
 	_spine_rest = _rig.get_bone_global_rest(_spine)
 	_head = _rig.find_bone("Head")
@@ -323,9 +326,8 @@ func shot_setup(checker: Vector3, direction: Vector3, size := 1.0) -> ShotSetup:
 	if forward.is_zero_approx():
 		return null
 	var right := Vector3.UP.cross(forward)
-	# Step in only when neither paw can reach from the usual walking circle.
-	for inset: float in [0.0, 0.32, 0.64, 0.96, 1.20]:
-		var radius := _home_stance.y - inset
+	# Try the home circle before the closest stance that clears the table.
+	for radius: float in [_home_stance.y, MIN_STANCE_RADIUS]:
 		var best: ShotSetup
 		for arm in _arms.size():
 			var lane := target - right * _side_sign(arm) * SHOULDER_OFFSET
@@ -334,12 +336,12 @@ func shot_setup(checker: Vector3, direction: Vector3, size := 1.0) -> ShotSetup:
 			if absf(across) >= radius:
 				continue
 			var setback := lane.dot(forward) + sqrt(radius * radius - across * across)
-			if setback < 0.74 or setback > 4.01:
+			if setback < 0.74:
 				continue
 			var base := lane - forward * setback
 			var angle := atan2(base.x, -base.z)
 			var yaw := angle_difference(-angle, atan2(forward.x, forward.z))
-			if absf(yaw) > 0.83:
+			if absf(yaw) > MAX_STANCE_YAW:
 				continue
 			var stance := Vector3(angle, radius, yaw)
 			if not _can_reach_shot(stance, arm, target, forward, size):
@@ -382,7 +384,7 @@ func _look_for(local_target: Vector3) -> float:
 
 
 func _lunge_for(arm: int, reach: float) -> Vector3:
-	return Vector3(_side_sign(arm) * -0.09, 0.33, 0.49) * reach / _model.scale.x
+	return Vector3(_side_sign(arm) * -0.09, 0.24, 0.29) * reach / _model.scale.x
 
 
 func _reach_hip_shift(arm: int, reach: float) -> Vector3:
@@ -391,7 +393,7 @@ func _reach_hip_shift(arm: int, reach: float) -> Vector3:
 
 func _strike_angles(arm: int, reach: float, yaw: float) -> Vector3:
 	var side := _side_sign(arm)
-	return Vector3(lerpf(0.20, 0.615, reach), yaw * 0.14 - side * reach * 0.22, side * 0.075)
+	return Vector3(lerpf(0.14, 0.39, reach), yaw * 0.14 - side * reach * 0.22, side * 0.075)
 
 
 func wait_for_stance() -> void:
@@ -487,6 +489,7 @@ func _pose_reach(weight: float) -> void:
 # Store each foot in board space until its next step, so the support foot stays planted.
 func _walk_to(goal: Vector3) -> void:
 	var start := _stance
+	goal.y = maxf(goal.y, MIN_STANCE_RADIUS)
 	goal.x = start.x + angle_difference(start.x, goal.x)
 	var change := goal - start
 	var arc := absf(change.x) * (start.y + goal.y) * 0.5
@@ -526,7 +529,7 @@ func _walk_stance(start: Vector3, goal: Vector3, progress: float) -> Vector3:
 	var turn := clampf((goal.x - start.x) * 1.4, -0.37, 0.37)
 	var weight := smoothstep(0.0, 0.28, progress) * (1.0 - smoothstep(0.72, 1.0, progress))
 	stance.y += 0.085 * weight
-	stance.z += turn * weight
+	stance.z = clampf(stance.z + turn * weight, -MAX_STANCE_YAW, MAX_STANCE_YAW)
 	return stance
 
 
@@ -535,7 +538,15 @@ func _step(t: float, start: Vector3, goal: Vector3, progress: Vector2, moving: i
 	_stand_at(_walk_stance(start, goal, lerpf(progress.x, progress.y, t)))
 	var lift := sin(PI * t)
 	var momentum := smoothstep(0.0, 1.0, lerpf(stride.x, stride.y, t))
-	var swing := takeoff.interpolate_with(landing, smoothstep(0.0, 1.0, t))
+	var blend := smoothstep(0.0, 1.0, t)
+	var swing := takeoff.interpolate_with(landing, blend)
+	# Joining two footfalls with a straight chord cuts in toward the table.
+	var center := Vector3(_home.x, 0.0, 0.0)
+	var from := (takeoff.origin - center).slide(Vector3.UP)
+	var to := (landing.origin - center).slide(Vector3.UP)
+	var arc := center + from.slerp(to, blend)
+	swing.origin.x = arc.x
+	swing.origin.z = arc.z
 	swing.origin.y += STEP_HEIGHT * lift * lerpf(0.65, 1.0, momentum)
 	swing.basis = swing.basis.rotated(Vector3.RIGHT.rotated(Vector3.UP, rotation.y),
 		0.13 * sin(TAU * t))

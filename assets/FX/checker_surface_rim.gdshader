@@ -5,12 +5,13 @@ uniform bool icy = false;
 uniform bool electric = false;
 uniform sampler2D arc_atlas : source_color, filter_linear, repeat_disable;
 
-instance uniform float knockout_opacity = 1.0;
+#include "res://assets/FX/checker_knockout_dissolve.gdshaderinc"
 
 varying vec2 radial;
 varying float height;
 
 void vertex() {
+	knockout_uv = knockout_coordinates(VERTEX);
 	radial = VERTEX.xz;
 	height = clamp(VERTEX.y / 0.118 + 0.5, 0.0, 1.0);
 }
@@ -39,5 +40,5 @@ void fragment() {
 		ALBEDO = mix(outer_color, core_color, smoothstep(0.16, 0.64, heat));
 		ALPHA = smoothstep(0.08, 0.38, height) * edge * (0.73 + 0.21 * variation);
 	}
-	ALPHA *= knockout_opacity;
+	ALPHA *= knockout_visibility();
 }

@@ -9,6 +9,9 @@ const CLOSEUP_DURATION := HIT_DURATION - RETURN_DURATION
 const ORBIT_ANGLE := PI / 18.0
 var camera: Camera3D
 var room_bounds: Rect2
+var fall_occluder: Node3D
+var _hidden_occluder: Node3D
+var _occluder_shadow_modes: Dictionary[GeometryInstance3D, GeometryInstance3D.ShadowCastingSetting] = {}
 var home: Transform3D
 var start: Transform3D
 var focus: Vector3
@@ -36,6 +39,10 @@ func _begin(next_mode: Mode, speed: float) -> void:
 	mode = next_mode
 	elapsed = 0.0
 	Engine.time_scale = original_speed * speed
+	if next_mode == Mode.FALL and is_instance_valid(fall_occluder) and fall_occluder.visible:
+		_hide_occluder()
+	elif next_mode == Mode.HIT:
+		_restore_occluder()
 
 
 func hit(point: Vector3, foreground := Vector3.INF) -> void:
@@ -168,9 +175,29 @@ func restore() -> void:
 	if mode == Mode.IDLE:
 		return
 	Engine.time_scale = original_speed
+	_restore_occluder()
 	if is_instance_valid(camera):
 		camera.global_transform = home
 		camera.reset_physics_interpolation()
 	falling_pieces.clear()
 	waiting_falls.clear()
 	mode = Mode.IDLE
+
+
+func _hide_occluder() -> void:
+	_hidden_occluder = fall_occluder
+	for part: GeometryInstance3D in _hidden_occluder.find_children("*", "GeometryInstance3D", true, false):
+		if part.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
+			_occluder_shadow_modes[part] = part.cast_shadow
+			part.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_hidden_occluder.hide()
+
+
+func _restore_occluder() -> void:
+	for part in _occluder_shadow_modes:
+		if is_instance_valid(part):
+			part.cast_shadow = _occluder_shadow_modes[part]
+	_occluder_shadow_modes.clear()
+	if is_instance_valid(_hidden_occluder):
+		_hidden_occluder.show()
+	_hidden_occluder = null

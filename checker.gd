@@ -6,9 +6,13 @@ const HALF_HEIGHT := 0.068
 const PIXELS_PER_UNIT := 100.0
 const SLIDE_GRAVITY := 9.8
 const TABLE_FRICTION := 5.4
-const KNOCKOUT_BLINK_DURATION := 1.0
-const KNOCKOUT_FADE := 0.28
-const KNOCKOUT_CLOUD := preload("res://assets/FX/checker_knockout_cloud.gdshader")
+const FUSE_DURATION := 2.0
+const FUSE_TIP := Vector3(0.792, 0.613, -0.352)
+const FuseSparks := preload("res://assets/FX/checker_fuse.gd")
+const KNOCKOUT_HOLD := 0.22
+const KNOCKOUT_FADE := 0.55
+const KNOCKOUT_DISSOLVE := preload("res://assets/FX/checker_knockout_dissolve.gdshader")
+const KNOCKOUT_NOISE := preload("res://assets/FX/board_zone_noise.png")
 const NORMAL_FRICTION := 0.24
 const ICE_FRICTION := 0.070
 const NORMAL_DAMP := 0.10
@@ -40,7 +44,7 @@ const ICON_NAMES := {
 	Icon.NONE: "Обычная",
 	Icon.GHOST: "Призрачная",
 	Icon.EXPLOSIVE: "Взрывная",
-	Icon.ARMORED: "Броневая",
+	Icon.ARMORED: "Тяжёлая",
 	Icon.SNOWFLAKE: "Ледяная",
 	Icon.FLOATING: "Парящая",
 	Icon.LIGHTNING: "Молниеносная",
@@ -70,7 +74,7 @@ const ICON_MODELS := {
 	Icon.RUBBER: preload("res://assets/checkers/rubber.fbx"),
 	Icon.GHOST: preload("res://assets/checkers/ghost.glb"),
 	Icon.SNIPER: preload("res://assets/checkers/sniper.fbx"),
-	Icon.EXPLOSIVE: preload("res://assets/checkers/explosive.fbx"),
+	Icon.EXPLOSIVE: preload("res://assets/checkers/explosive.glb"),
 	Icon.ARMORED: preload("res://assets/checkers/armored.fbx"),
 	Icon.SNOWFLAKE: preload("res://assets/checkers/snowflake.fbx"),
 }
@@ -121,6 +125,8 @@ var incoming_velocity := Vector3.ZERO
 var fuse := -1.0
 var exploded := false
 var fuse_origin := Vector3.ZERO
+var _fuse_tip := Vector3.ZERO
+var _fuse_sparks: FuseSparks
 var lightning_used := false
 var ghost_spent := false
 var solid_materials: Dictionary[MeshInstance3D, Material] = {}
@@ -168,7 +174,7 @@ var _teleport_collision_mask := 0
 var fall_velocity := Vector3.ZERO
 var _fall_spin := 0.0
 var _sliding_on_table := false
-var _cloud_material: ShaderMaterial
+var _knockout_meshes: Array[MeshInstance3D] = []
 var _fall_settled := false
 var _knockout_time := 0.0
 var stretch_tween: Tween
@@ -548,12 +554,15 @@ func _build_emblem() -> void:
 		radius_squared = maxf(radius_squared, Vector2(vertex.x - center.x, vertex.y - center.y).length_squared())
 	var face_radius := ORDINARY_ICON_RADIUS if icon == Icon.NONE else ICON_RADIUS
 	var face_scale := face_radius / sqrt(radius_squared)
-	var depth_scale := ICON_DEPTH / bounds.size.z
+	var depth_scale := face_scale if icon == Icon.EXPLOSIVE else ICON_DEPTH / bounds.size.z
 	# Imported emblems face +Z. Lay them face-up with the underside seated in the insert.
 	var basis := Basis(Vector3.RIGHT, -PI / 2.0).scaled(Vector3(face_scale, depth_scale, face_scale))
 	var underside := Vector3(center.x, center.y, bounds.position.z)
 	emblem.transform = Transform3D(basis, Vector3.UP * ICON_SEAT - basis * underside)
 	emblem.layers = 3
+	if icon == Icon.EXPLOSIVE:
+		# The tip is authored in the emblem mesh, before its fit to the checker.
+		_fuse_tip = emblem.transform * FUSE_TIP + Vector3.UP * 0.006
 	if ICON_TEXTURES.has(icon):
 		var textures: Array = ICON_TEXTURES[icon]
 		var material := StandardMaterial3D.new()
@@ -578,8 +587,26 @@ func _report_contact(body: Node) -> void:
 
 
 func start_fuse() -> void:
-	fuse = 2.0
+	fuse = FUSE_DURATION
 	fuse_origin = global_position
+	_fuse_sparks = FuseSparks.new()
+	_fuse_sparks.position = _fuse_tip
+	visual.add_child(_fuse_sparks)
+
+
+func tick_fuse(delta: float) -> bool:
+	fuse -= delta
+	if fuse <= 0.0:
+		return true
+	_fuse_sparks.set_heat(1.0 - fuse / FUSE_DURATION)
+	return false
+
+
+func finish_fuse() -> void:
+	fuse = -1.0
+	exploded = true
+	_fuse_sparks.burst()
+	_fuse_sparks = null
 
 
 func is_intangible() -> bool:
@@ -611,7 +638,7 @@ func shot_multiplier() -> float:
 
 func leave_board(outward: Vector3) -> void:
 	falling = true
-	visual.hide()
+	_prepare_knockout()
 	show_turn_aura(false)
 	if wind_effect:
 		wind_effect.hide()
@@ -669,32 +696,64 @@ func _advance_fall(delta: float, table_y: float, table_radius: float, floor_y: f
 	rotation.y += _fall_spin * delta
 
 
+func _prepare_knockout() -> void:
+	# Project the whole checker into a single baked pattern, across its separate meshes.
+	var inverse_visual := visual.global_transform.affine_inverse()
+	var u_axis := Vector3(1.0, 0.27, 0.17) / (RADIUS * 2.0)
+	var v_axis := Vector3(-0.18, 0.64, 1.0) / (RADIUS * 2.0)
+	for part: MeshInstance3D in visual.find_children("*", "MeshInstance3D", true, false):
+		if not part.visible or part.mesh == null:
+			continue
+		if part.material_override:
+			part.material_override = _knockout_material(part.material_override)
+		else:
+			for surface in part.mesh.get_surface_count():
+				part.set_surface_override_material(surface, _knockout_material(part.get_active_material(surface)))
+		var relative := inverse_visual * part.global_transform
+		var transposed := relative.basis.transposed()
+		var u := transposed * u_axis
+		var v := transposed * v_axis
+		part.set_instance_shader_parameter("knockout_u", Vector4(u.x, u.y, u.z,
+			u_axis.dot(relative.origin) + slot * 0.23))
+		part.set_instance_shader_parameter("knockout_v", Vector4(v.x, v.y, v.z,
+			v_axis.dot(relative.origin) + side * 0.37))
+		_knockout_meshes.append(part)
+
+
+func _knockout_material(base: Material) -> ShaderMaterial:
+	if base is ShaderMaterial:
+		var shader_material := base as ShaderMaterial
+		shader_material.set_shader_parameter("knockout_noise", KNOCKOUT_NOISE)
+		return shader_material
+
+	var material := ShaderMaterial.new()
+	material.shader = KNOCKOUT_DISSOLVE
+	material.set_shader_parameter("knockout_noise", KNOCKOUT_NOISE)
+	var standard := base as StandardMaterial3D
+	if standard:
+		material.render_priority = standard.render_priority
+		material.set_shader_parameter("tint", standard.albedo_color)
+		material.set_shader_parameter("albedo_texture", standard.albedo_texture)
+		material.set_shader_parameter("roughness", standard.roughness)
+		material.set_shader_parameter("metallic", standard.metallic)
+		if standard.normal_enabled and standard.normal_texture:
+			material.set_shader_parameter("normal_texture", standard.normal_texture)
+			material.set_shader_parameter("normal_strength", standard.normal_scale)
+		if standard.emission_enabled:
+			material.set_shader_parameter("emission", standard.emission)
+			material.set_shader_parameter("emission_texture", standard.emission_texture)
+			material.set_shader_parameter("emission_strength", standard.emission_energy_multiplier)
+	return material
+
+
 func _update_knockout(delta: float) -> bool:
 	_knockout_time += delta
-	if _knockout_time < KNOCKOUT_BLINK_DURATION:
-		var t := _knockout_time / KNOCKOUT_BLINK_DURATION
-		# The blink rate rises continuously from two to eight cycles per second.
-		var cycles := 2.0 * t + 3.0 * t * t
-		visual.visible = fmod(cycles, 1.0) >= 0.5
+	if _knockout_time < KNOCKOUT_HOLD:
 		return false
-
-	if not _cloud_material:
-		visual.hide()
-		_fall_settled = true
-		_spawn_knockout_cloud()
-	var progress := clampf((_knockout_time - KNOCKOUT_BLINK_DURATION) / KNOCKOUT_FADE, 0.0, 1.0)
-	_cloud_material.set_shader_parameter("progress", progress)
-	return progress >= 1.0
-
-
-func _spawn_knockout_cloud() -> void:
-	var cloud := MeshInstance3D.new()
-	var quad := QuadMesh.new()
-	quad.size = Vector2(1.12, 1.12)
-	_cloud_material = ShaderMaterial.new()
-	_cloud_material.shader = KNOCKOUT_CLOUD
-	cloud.mesh = quad
-	cloud.material_override = _cloud_material
-	cloud.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	cloud.position.y = 0.14
-	add_child(cloud)
+	var progress := smoothstep(KNOCKOUT_HOLD, KNOCKOUT_HOLD + KNOCKOUT_FADE, _knockout_time)
+	for part in _knockout_meshes:
+		part.set_instance_shader_parameter("knockout_progress", progress)
+	if progress < 1.0:
+		return false
+	_fall_settled = true
+	return true

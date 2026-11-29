@@ -1,6 +1,9 @@
 shader_type spatial;
 render_mode unshaded, cull_disabled, depth_draw_never;
 
+uniform float phase_offset = 0.0;
+uniform float flame_opacity : hint_range(0.0, 1.0) = 1.0;
+
 #if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 const int FLAME_LAYERS = 3;
 const int FLAME_SPARKS = 4;
@@ -61,7 +64,7 @@ float sparks(vec2 p, float clock, float pixel_width) {
 
 void fragment() {
 	vec2 p = vec2(UV.x * 2.0 - 1.0, 1.0 - UV.y);
-	float clock = TIME * 0.84;
+	float clock = TIME * 0.84 + phase_offset;
 	float lean = 0.15 * sin(clock * 2.2) + 0.13 * sin(clock * 4.7 + p.y * 5.0);
 	float left_height = 0.56 + 0.16 * noise(vec3(clock * 1.8, 5.3, 1.0));
 	float center_height = 0.74 + 0.17 * noise(vec3(clock * 1.4, 7.1, 6.6));
@@ -109,5 +112,5 @@ void fragment() {
 		color = pow(1.0 - exp(-color), vec3(1.0 / 2.2));
 	}
 	ALBEDO = color;
-	ALPHA = opacity;
+	ALPHA = opacity * flame_opacity;
 }

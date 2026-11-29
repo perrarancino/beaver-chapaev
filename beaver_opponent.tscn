@@ -1,0 +1,17 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://beaver.gd" id="beaver"]
+[ext_resource type="PackedScene" path="res://assets/beaver/beaver.glb" id="model"]
+[ext_resource type="Script" path="res://beaver_voice.gd" id="voice"]
+
+[node name="Beaver" type="Node3D"]
+process_priority = -1
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.68)
+script = ExtResource("beaver")
+
+[node name="Model" parent="." instance=ExtResource("model")]
+transform = Transform3D(3.3, 0, 0, 0, 3.3, 0, 0, 0, 3.3, 0, 1.31083, 0)
+
+[node name="Voice" type="AudioStreamPlayer" parent="."]
+volume_db = -4.0
+script = ExtResource("voice")

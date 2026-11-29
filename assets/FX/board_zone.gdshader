@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode unshaded, cull_disabled, shadows_disabled;
+render_mode unshaded, depth_draw_never, shadows_disabled;
 
 uniform sampler2D noise_texture : filter_linear_mipmap, repeat_enable;
 uniform int kind;
@@ -12,10 +12,21 @@ uniform float reveal = 1.0;
 
 varying vec2 field;
 varying float outline_distance;
+varying float liquid_height;
 
 void vertex() {
 	field = VERTEX.xz / radii;
 	outline_distance = UV2.x - 1.0;
+	float rise = mix(0.30, 1.0, reveal);
+	vec2 direction = vec2(5.2, 3.7);
+	float phase = dot(field, direction) - TIME * 3.1 + shape_phase;
+	float shore = 1.0 - smoothstep(0.75, 1.0, UV2.x);
+	float wave = (outline_distance + 0.31 * impact) * 25.0;
+	float swell = cos(wave) * exp(-wave * wave * 0.24) * impact * 0.010;
+	VERTEX.y = (VERTEX.y + shore * (sin(phase) * 0.004 + swell)) * rise;
+	liquid_height = max(VERTEX.y, 0.0);
+	vec2 tilt = direction / radii * (cos(phase) * 0.004 * shore);
+	NORMAL = normalize(vec3(NORMAL.x - tilt.x, NORMAL.y / rise, NORMAL.z - tilt.y));
 }
 
 float band(float distance_to_curve, float width) {
@@ -53,8 +64,8 @@ void fragment() {
 	float body = mix(detail.r, detail.g, 0.30);
 	float light = 0.0;
 	if (kind == 0) {
-		float depth = mix(0.43, 1.0, smoothstep(0.03, 0.55, radius));
-		body *= depth;
+		float vortex = mix(0.43, 1.0, smoothstep(0.03, 0.55, radius));
+		body *= vortex;
 		light = smoothstep(0.27, 0.87, body);
 	} else if (kind == 1) {
 		light = smoothstep(0.39, 0.86, detail.r) * mix(0.53, 1.0, detail.g);
@@ -74,6 +85,34 @@ void fragment() {
 	vec3 reflection = mix(tint.rgb, vec3(1.0, 0.95, 0.83), 0.76);
 	vec3 pool = mix(secondary * 0.23, tint.rgb, smoothstep(0.0, 0.92, body));
 	float opening = 1.0 - smoothstep(0.0, 0.25, radius - reveal * 1.60 - flow.x * 0.17);
-	float highlight = light * 0.56 + rim * 0.66 + flecks + pulse * 0.54;
-	ALBEDO = mix(pool, reflection, clamp(highlight, 0.0, 1.0)) * mix(0.46, 1.0, opening);
+
+	vec3 normal = normalize(NORMAL);
+	vec3 up = mat3(VIEW_MATRIX) * vec3(0.0, 1.0, 0.0);
+	vec3 view = normalize(VIEW);
+	vec3 key = mat3(VIEW_MATRIX) * normalize(vec3(-0.45, 0.70, 0.56));
+	float slope = max(dot(normal, up), 0.0);
+	float fresnel = pow(1.0 - clamp(dot(normal, view), 0.0, 1.0), 4.0);
+	float gloss = pow(max(dot(normal, normalize(key + view)), 0.0), 34.0);
+
+	// Project the refracted ray to the base so pigment beneath the surface has parallax.
+	vec3 refraction_normal = normalize(mix(up, normal, 0.32));
+	vec3 view_ray = refract(-view, refraction_normal, 0.74);
+	vec3 ray = transpose(MODEL_NORMAL_MATRIX) * mat3(INV_VIEW_MATRIX) * view_ray;
+	float path = liquid_height / max(-ray.y, 0.35);
+	vec2 bottom_uv = (fluid + ray.xz * path / radii) * vec2(0.75, 0.61) + vec2(0.31, 0.17);
+	vec2 pigment = texture(noise_texture, bottom_uv + vec2(0.012, -0.016) * time).rg;
+	float transmission = exp(-24.0 * path);
+	float veins = band(pigment.r - 0.53, 0.12) * smoothstep(0.3, 0.75, pigment.g);
+	vec3 shallow = tint.rgb * 0.76;
+	vec3 deep = mix(secondary, tint.rgb, 0.56) * 0.18;
+	vec3 interior = mix(deep, shallow, transmission) * mix(0.67, 1.32, pigment.g);
+	interior += tint.rgb * veins * (1.0 - transmission) * 0.50;
+
+	float highlight = light * 0.37 + rim * 0.26 + flecks * 0.65 + pulse * 0.54;
+	vec3 body_color = mix(interior, pool, 0.27);
+	body_color = mix(body_color, reflection, clamp(highlight, 0.0, 1.0));
+	float sheen = gloss * (0.17 + 0.24 * detail.g) + fresnel * (0.12 + 0.26 * rim);
+	ALBEDO = (body_color * mix(0.62, 1.0, slope) + reflection * sheen) * mix(0.46, 1.0, opening);
+	float opacity = 0.48 + 0.50 * (1.0 - exp(-54.0 * path));
+	ALPHA = min(opacity + fresnel * 0.13 + pulse * 0.09, 0.99);
 }

@@ -1,10 +1,17 @@
 extends RefCounted
 
+enum Difficulty { TRAINING, STANDARD, EXPERT }
+
 const Beaver := preload("res://beaver.gd")
 const Rails := preload("res://edge_rails.gd")
 const Zones := preload("res://board_zones.gd")
 const AIM_OFFSETS := [0.0, -0.58, 0.58]
 const POWER_STEPS := [0.28, 0.52, 0.76, 1.0]
+const TRAINING_POWER_STEPS := [0.52, 1.0]
+const STRENGTH_LIMIT := [1.85, 2.31, 2.62]
+const BANK_DIRECTIONS := [0, 8, 16]
+const AIM_ERROR_DEGREES := [18.0, 5.0, 1.5]
+const POWER_ERROR := [0.20, 0.09, 0.025]
 const MIN_IMPACT_SPEED := 0.12
 const THINK_SLICE_USEC := 5500
 
@@ -30,7 +37,7 @@ class Slide:
 
 
 func choose(beaver: Beaver, board: Node3D, rails: Rails, zones: Zones, pieces: Array[Checker],
-		impulse: float, max_strength: float, completed_turns: int) -> Shot:
+		impulse: float, difficulty: Difficulty, completed_turns: int, rng: RandomNumberGenerator) -> Shot:
 	var active: Array[Checker] = []
 	var rivals: Array[Checker] = []
 	var obstacles: Dictionary[Checker, Vector3] = {}
@@ -48,6 +55,11 @@ func choose(beaver: Beaver, board: Node3D, rails: Rails, zones: Zones, pieces: A
 	var best := Shot.new()
 	var board_basis := board.global_basis
 	var deadline := Time.get_ticks_usec() + THINK_SLICE_USEC
+	var training := difficulty == Difficulty.TRAINING
+	var aims := [0.0] if training else AIM_OFFSETS
+	var powers := TRAINING_POWER_STEPS if training else POWER_STEPS
+	var max_strength: float = STRENGTH_LIMIT[difficulty]
+	var bank_directions: int = BANK_DIRECTIONS[difficulty]
 	for piece in active:
 		if piece.side == 0:
 			continue
@@ -59,13 +71,13 @@ func choose(beaver: Beaver, board: Node3D, rails: Rails, zones: Zones, pieces: A
 			if distance < 0.001:
 				continue
 			var aim_width := minf(0.90, (piece.radius + rival.radius) / distance)
-			for aim: float in AIM_OFFSETS:
+			for aim: float in aims:
 				headings.append((offset / distance).rotated(Vector3.UP, aim * aim_width))
 		# The additional headings cover banks and moves back in from the rim.
 		var inward := -origin.normalized() if origin.length_squared() > 0.0001 else Vector3.BACK
 		headings.append(inward)
-		for i in 16:
-			headings.append(Vector3.BACK.rotated(Vector3.UP, TAU * i / 16.0))
+		for i in bank_directions:
+			headings.append(Vector3.BACK.rotated(Vector3.UP, TAU * i / bank_directions))
 		var visited_headings: Dictionary[int, bool] = {}
 		for direction in headings:
 			var key := roundi(atan2(direction.x, direction.z) * 36.0)
@@ -81,11 +93,11 @@ func choose(beaver: Beaver, board: Node3D, rails: Rails, zones: Zones, pieces: A
 			var setup := beaver.shot_setup(piece.global_position, world_direction, piece.size_scale)
 			if setup == null:
 				continue
-			for fraction: float in POWER_STEPS:
+			for fraction: float in powers:
 				var strength := max_strength * fraction
 				var speed := strength * impulse * piece.shot_multiplier() / piece.mass
 				var result := _slide(piece, origin, direction * speed, rails, zones, obstacles)
-				var score := _score_shot(piece, result, rails, zones, obstacles, completed_turns)
+				var score := _score_shot(piece, result, rails, zones, obstacles, completed_turns, not training)
 				score -= 0.048 * setup.cost + 0.045 * strength
 				if score > best.score:
 					best.score = score
@@ -93,7 +105,25 @@ func choose(beaver: Beaver, board: Node3D, rails: Rails, zones: Zones, pieces: A
 					best.setup = setup
 					best.direction = world_direction
 					best.strength = strength
-	return best if best.piece != null else null
+	if best.piece == null:
+		return null
+	_apply_inaccuracy(best, beaver, difficulty, rng)
+	return best
+
+
+func _apply_inaccuracy(shot: Shot, beaver: Beaver, difficulty: Difficulty, rng: RandomNumberGenerator) -> void:
+	# Perturb the chosen shot so the evaluation cannot compensate for an aiming mistake.
+	var angle := deg_to_rad(AIM_ERROR_DEGREES[difficulty]) * rng.randf_range(-1.0, 1.0)
+	for fraction: float in [1.0, 0.5]:
+		var direction := shot.direction.rotated(Vector3.UP, angle * fraction)
+		var setup := beaver.shot_setup(shot.piece.global_position, direction, shot.piece.size_scale)
+		if setup != null:
+			shot.direction = direction
+			shot.setup = setup
+			break
+	var power_error: float = POWER_ERROR[difficulty]
+	shot.strength *= 1.0 + rng.randf_range(-power_error, power_error)
+	shot.strength = minf(shot.strength, STRENGTH_LIMIT[difficulty])
 
 
 func _slide(piece: Checker, origin: Vector3, initial_velocity: Vector3, rails: Rails, zones: Zones,
@@ -185,7 +215,7 @@ func _slide(piece: Checker, origin: Vector3, initial_velocity: Vector3, rails: R
 
 
 func _score_shot(piece: Checker, shot: Slide, rails: Rails, zones: Zones, obstacles: Dictionary[Checker, Vector3],
-		completed_turns: int) -> float:
+		completed_turns: int, predict_follow_up: bool) -> float:
 	var target := shot.target
 	if target == null:
 		return _position_score(piece, shot, completed_turns)
@@ -194,6 +224,8 @@ func _score_shot(piece: Checker, shot: Slide, rails: Rails, zones: Zones, obstac
 	var impact := maxf(shot.velocity.dot(normal), 0.0)
 	var rival := target.side != piece.side
 	var contact_score := 0.30 * minf(impact, 4.0) if rival else -0.42
+	if not predict_follow_up:
+		return contact_score + _position_score(piece, shot, completed_turns)
 	var launched := shot.velocity
 	var transferred := Vector3.ZERO
 	if piece.is_intangible():
