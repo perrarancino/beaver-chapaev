@@ -1,0 +1,791 @@
+[gd_scene format=3]
+
+[ext_resource type="Shader" path="res://room_surface.gdshader" id="surface"]
+
+[sub_resource type="ShaderMaterial" id="concrete"]
+shader = ExtResource("surface")
+shader_parameter/base_color = Color(0.2, 0.23, 0.245, 1)
+shader_parameter/wear = 0.42
+
+[sub_resource type="ShaderMaterial" id="floor"]
+shader = ExtResource("surface")
+shader_parameter/base_color = Color(0.13, 0.135, 0.137, 1)
+shader_parameter/wear = 0.31
+
+[sub_resource type="ShaderMaterial" id="steel"]
+shader = ExtResource("surface")
+shader_parameter/base_color = Color(0.28, 0.31, 0.31, 1)
+shader_parameter/wear = 0.33
+
+[sub_resource type="ShaderMaterial" id="paint"]
+shader = ExtResource("surface")
+shader_parameter/base_color = Color(0.235, 0.34, 0.34, 1)
+shader_parameter/wear = 0.46
+
+[sub_resource type="StandardMaterial3D" id="charcoal"]
+albedo_color = Color(0.07, 0.086, 0.09, 1)
+roughness = 0.7
+metallic = 0.27
+
+[sub_resource type="StandardMaterial3D" id="hardware"]
+albedo_color = Color(0.28, 0.29, 0.28, 1)
+roughness = 0.7
+metallic = 0.38
+
+[sub_resource type="StandardMaterial3D" id="copper"]
+albedo_color = Color(0.38, 0.24, 0.15, 1)
+roughness = 0.7
+metallic = 0.28
+
+[sub_resource type="StandardMaterial3D" id="signal"]
+albedo_color = Color(0.23, 0.78, 0.69, 1)
+roughness = 0.7
+emission_enabled = true
+emission = Color(0.23, 0.78, 0.69, 1)
+emission_energy_multiplier = 0.8
+
+[sub_resource type="StandardMaterial3D" id="amber"]
+albedo_color = Color(1, 0.55, 0.23, 1)
+roughness = 0.7
+emission_enabled = true
+emission = Color(1, 0.55, 0.23, 1)
+emission_energy_multiplier = 0.8
+
+[sub_resource type="StandardMaterial3D" id="tube"]
+albedo_color = Color(0.95, 0.79, 0.58, 1)
+roughness = 0.7
+emission_enabled = true
+emission = Color(0.95, 0.79, 0.58, 1)
+emission_energy_multiplier = 1.25
+
+[sub_resource type="StandardMaterial3D" id="dark_screen"]
+albedo_color = Color(0.065, 0.15, 0.17, 1)
+roughness = 0.52
+emission_enabled = true
+emission = Color(0.065, 0.15, 0.17, 1)
+emission_energy_multiplier = 0.18
+
+[sub_resource type="BoxMesh" id="box"]
+
+[sub_resource type="CylinderMesh" id="cylinder"]
+top_radius = 0.5
+bottom_radius = 0.5
+height = 1.0
+radial_segments = 24
+
+[node name="Workshop" type="Node3D"]
+
+[node name="Structure" type="Node3D" parent="."]
+
+[node name="ConcreteFloor" type="MeshInstance3D" parent="Structure"]
+position = Vector3(0, -2.2, -0.75)
+scale = Vector3(10, 0.2, 18)
+material_override = SubResource("floor")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="RearWall" type="MeshInstance3D" parent="Structure"]
+position = Vector3(0, 1.15, -7.45)
+scale = Vector3(9.8, 6.5, 0.3)
+material_override = SubResource("concrete")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="LeftWall" type="MeshInstance3D" parent="Structure"]
+position = Vector3(-4.52, 1.15, -1.5)
+scale = Vector3(0.26, 6.5, 12)
+material_override = SubResource("concrete")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="RightWall" type="MeshInstance3D" parent="Structure"]
+position = Vector3(4.52, 1.15, -1.5)
+scale = Vector3(0.26, 6.5, 12)
+material_override = SubResource("concrete")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="Ceiling" type="MeshInstance3D" parent="Structure"]
+position = Vector3(0, 4.35, -1.7)
+scale = Vector3(9.2, 0.24, 12)
+material_override = SubResource("charcoal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="LeftWallPanel1" type="MeshInstance3D" parent="Structure"]
+position = Vector3(-4.35, 0.86, -5.85)
+scale = Vector3(0.12, 4.2, 2.34)
+material_override = SubResource("paint")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="LeftWallPanel2" type="MeshInstance3D" parent="Structure"]
+position = Vector3(-4.35, 0.86, -3.25)
+scale = Vector3(0.12, 4.2, 2.34)
+material_override = SubResource("steel")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="LeftWallPanel3" type="MeshInstance3D" parent="Structure"]
+position = Vector3(-4.35, 0.86, -0.65)
+scale = Vector3(0.12, 4.2, 2.34)
+material_override = SubResource("paint")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="LeftWallRib1" type="MeshInstance3D" parent="Structure"]
+position = Vector3(-4.2, 1.05, -7.12)
+scale = Vector3(0.24, 5.94, 0.14)
+material_override = SubResource("charcoal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="LeftWallRib2" type="MeshInstance3D" parent="Structure"]
+position = Vector3(-4.2, 1.05, -4.52)
+scale = Vector3(0.24, 5.94, 0.14)
+material_override = SubResource("charcoal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="LeftWallRib3" type="MeshInstance3D" parent="Structure"]
+position = Vector3(-4.2, 1.05, -1.92)
+scale = Vector3(0.24, 5.94, 0.14)
+material_override = SubResource("charcoal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="LeftWallRib4" type="MeshInstance3D" parent="Structure"]
+position = Vector3(-4.2, 1.05, 0.68)
+scale = Vector3(0.24, 5.94, 0.14)
+material_override = SubResource("charcoal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="LeftDado" type="MeshInstance3D" parent="Structure"]
+position = Vector3(-4.21, -0.22, -2.65)
+scale = Vector3(0.23, 0.22, 9.15)
+material_override = SubResource("charcoal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="LeftCeilingRail" type="MeshInstance3D" parent="Structure"]
+position = Vector3(-3.92, 3.86, -2.1)
+scale = Vector3(0.32, 0.27, 10.2)
+material_override = SubResource("steel")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="LeftOverheadConduit1" type="MeshInstance3D" parent="Structure"]
+position = Vector3(-4.01, 3.43, -2.055)
+rotation_degrees = Vector3(90, 0, 0)
+scale = Vector3(0.075, 10.17, 0.075)
+material_override = SubResource("copper")
+cast_shadow = 0
+mesh = SubResource("cylinder")
+
+[node name="LeftOverheadConduit2" type="MeshInstance3D" parent="Structure"]
+position = Vector3(-3.82, 3.29, -2.055)
+rotation_degrees = Vector3(90, 0, 0)
+scale = Vector3(0.075, 10.17, 0.075)
+material_override = SubResource("hardware")
+cast_shadow = 0
+mesh = SubResource("cylinder")
+
+[node name="RightWallPanel1" type="MeshInstance3D" parent="Structure"]
+position = Vector3(4.35, 0.86, -5.85)
+scale = Vector3(0.12, 4.2, 2.34)
+material_override = SubResource("paint")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="RightWallPanel2" type="MeshInstance3D" parent="Structure"]
+position = Vector3(4.35, 0.86, -3.25)
+scale = Vector3(0.12, 4.2, 2.34)
+material_override = SubResource("steel")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="RightWallPanel3" type="MeshInstance3D" parent="Structure"]
+position = Vector3(4.35, 0.86, -0.65)
+scale = Vector3(0.12, 4.2, 2.34)
+material_override = SubResource("paint")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="RightWallRib1" type="MeshInstance3D" parent="Structure"]
+position = Vector3(4.2, 1.05, -7.12)
+scale = Vector3(0.24, 5.94, 0.14)
+material_override = SubResource("charcoal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="RightWallRib2" type="MeshInstance3D" parent="Structure"]
+position = Vector3(4.2, 1.05, -4.52)
+scale = Vector3(0.24, 5.94, 0.14)
+material_override = SubResource("charcoal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="RightWallRib3" type="MeshInstance3D" parent="Structure"]
+position = Vector3(4.2, 1.05, -1.92)
+scale = Vector3(0.24, 5.94, 0.14)
+material_override = SubResource("charcoal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="RightWallRib4" type="MeshInstance3D" parent="Structure"]
+position = Vector3(4.2, 1.05, 0.68)
+scale = Vector3(0.24, 5.94, 0.14)
+material_override = SubResource("charcoal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="RightDado" type="MeshInstance3D" parent="Structure"]
+position = Vector3(4.21, -0.22, -2.65)
+scale = Vector3(0.23, 0.22, 9.15)
+material_override = SubResource("charcoal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="RightCeilingRail" type="MeshInstance3D" parent="Structure"]
+position = Vector3(3.92, 3.86, -2.1)
+scale = Vector3(0.32, 0.27, 10.2)
+material_override = SubResource("steel")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="RightOverheadConduit1" type="MeshInstance3D" parent="Structure"]
+position = Vector3(4.01, 3.43, -2.055)
+rotation_degrees = Vector3(90, 0, 0)
+scale = Vector3(0.075, 10.17, 0.075)
+material_override = SubResource("copper")
+cast_shadow = 0
+mesh = SubResource("cylinder")
+
+[node name="RightOverheadConduit2" type="MeshInstance3D" parent="Structure"]
+position = Vector3(3.82, 3.29, -2.055)
+rotation_degrees = Vector3(90, 0, 0)
+scale = Vector3(0.075, 10.17, 0.075)
+material_override = SubResource("hardware")
+cast_shadow = 0
+mesh = SubResource("cylinder")
+
+[node name="Crossbeam1" type="MeshInstance3D" parent="Structure"]
+position = Vector3(0, 4.04, -6.58)
+scale = Vector3(8.58, 0.23, 0.27)
+material_override = SubResource("steel")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="Crossbeam2" type="MeshInstance3D" parent="Structure"]
+position = Vector3(0, 4.04, -3.98)
+scale = Vector3(8.58, 0.23, 0.27)
+material_override = SubResource("steel")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="Crossbeam3" type="MeshInstance3D" parent="Structure"]
+position = Vector3(0, 4.04, -1.38)
+scale = Vector3(8.58, 0.23, 0.27)
+material_override = SubResource("steel")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="RearRecess" type="MeshInstance3D" parent="Structure"]
+position = Vector3(0, 1.1, -7.23)
+scale = Vector3(4.1, 5.66, 0.22)
+material_override = SubResource("charcoal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="LeftRearFrame" type="MeshInstance3D" parent="Structure"]
+position = Vector3(-2.02, 1.1, -7.07)
+scale = Vector3(0.2, 5.62, 0.29)
+material_override = SubResource("steel")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="LeftRearRiser" type="MeshInstance3D" parent="Structure"]
+position = Vector3(-3.9, 0.955, -6.84)
+scale = Vector3(0.19, 5.07, 0.19)
+material_override = SubResource("copper")
+cast_shadow = 0
+mesh = SubResource("cylinder")
+
+[node name="LeftRiserCoupler1" type="MeshInstance3D" parent="Structure"]
+position = Vector3(-3.9, -0.9, -6.84)
+scale = Vector3(0.255, 0.18, 0.255)
+material_override = SubResource("hardware")
+cast_shadow = 0
+mesh = SubResource("cylinder")
+
+[node name="LeftRiserCoupler2" type="MeshInstance3D" parent="Structure"]
+position = Vector3(-3.9, 0.8, -6.84)
+scale = Vector3(0.255, 0.18, 0.255)
+material_override = SubResource("hardware")
+cast_shadow = 0
+mesh = SubResource("cylinder")
+
+[node name="LeftRiserCoupler3" type="MeshInstance3D" parent="Structure"]
+position = Vector3(-3.9, 2.75, -6.84)
+scale = Vector3(0.255, 0.18, 0.255)
+material_override = SubResource("hardware")
+cast_shadow = 0
+mesh = SubResource("cylinder")
+
+[node name="LeftRiserCoupler4" type="MeshInstance3D" parent="Structure"]
+position = Vector3(-3.9, 3.35, -6.84)
+scale = Vector3(0.255, 0.18, 0.255)
+material_override = SubResource("hardware")
+cast_shadow = 0
+mesh = SubResource("cylinder")
+
+[node name="RightRearFrame" type="MeshInstance3D" parent="Structure"]
+position = Vector3(2.02, 1.1, -7.07)
+scale = Vector3(0.2, 5.62, 0.29)
+material_override = SubResource("steel")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="RightRearRiser" type="MeshInstance3D" parent="Structure"]
+position = Vector3(3.9, 0.955, -6.84)
+scale = Vector3(0.19, 5.07, 0.19)
+material_override = SubResource("copper")
+cast_shadow = 0
+mesh = SubResource("cylinder")
+
+[node name="RightRiserCoupler1" type="MeshInstance3D" parent="Structure"]
+position = Vector3(3.9, -0.9, -6.84)
+scale = Vector3(0.255, 0.18, 0.255)
+material_override = SubResource("hardware")
+cast_shadow = 0
+mesh = SubResource("cylinder")
+
+[node name="RightRiserCoupler2" type="MeshInstance3D" parent="Structure"]
+position = Vector3(3.9, 0.8, -6.84)
+scale = Vector3(0.255, 0.18, 0.255)
+material_override = SubResource("hardware")
+cast_shadow = 0
+mesh = SubResource("cylinder")
+
+[node name="RightRiserCoupler3" type="MeshInstance3D" parent="Structure"]
+position = Vector3(3.9, 2.75, -6.84)
+scale = Vector3(0.255, 0.18, 0.255)
+material_override = SubResource("hardware")
+cast_shadow = 0
+mesh = SubResource("cylinder")
+
+[node name="RightRiserCoupler4" type="MeshInstance3D" parent="Structure"]
+position = Vector3(3.9, 3.35, -6.84)
+scale = Vector3(0.255, 0.18, 0.255)
+material_override = SubResource("hardware")
+cast_shadow = 0
+mesh = SubResource("cylinder")
+
+[node name="RearHeader" type="MeshInstance3D" parent="Structure"]
+position = Vector3(0, 3.97, -7.07)
+scale = Vector3(4.35, 0.25, 0.29)
+material_override = SubResource("steel")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="TablePedestal" type="Node3D" parent="."]
+
+[node name="Core" type="MeshInstance3D" parent="TablePedestal"]
+position = Vector3(0, -1.255, 0)
+scale = Vector3(1.29, 1.41, 1.29)
+material_override = SubResource("charcoal")
+cast_shadow = 0
+mesh = SubResource("cylinder")
+
+[node name="LowerCollar" type="MeshInstance3D" parent="TablePedestal"]
+position = Vector3(0, -1.995, 0)
+scale = Vector3(1.73, 0.19, 1.73)
+material_override = SubResource("hardware")
+cast_shadow = 0
+mesh = SubResource("cylinder")
+
+[node name="UpperCollar" type="MeshInstance3D" parent="TablePedestal"]
+position = Vector3(0, -0.745, 0)
+scale = Vector3(1.51, 0.23, 1.51)
+material_override = SubResource("copper")
+cast_shadow = 0
+mesh = SubResource("cylinder")
+
+[node name="Switchboard" type="Node3D" parent="."]
+position = Vector3(-3.25, 0.4, -6.55)
+rotation_degrees = Vector3(0, 10, 0)
+
+[node name="Case" type="MeshInstance3D" parent="Switchboard"]
+position = Vector3(0, 0, 0)
+scale = Vector3(1.53, 2.93, 0.42)
+material_override = SubResource("charcoal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="Cover" type="MeshInstance3D" parent="Switchboard"]
+position = Vector3(0, 0, 0.23)
+scale = Vector3(1.37, 2.72, 0.1)
+material_override = SubResource("paint")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="MeterRecess" type="MeshInstance3D" parent="Switchboard"]
+position = Vector3(0, 0.65, 0.294)
+scale = Vector3(1.16, 0.73, 0.12)
+material_override = SubResource("charcoal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="MeterGlass" type="MeshInstance3D" parent="Switchboard"]
+position = Vector3(0, 0.65, 0.365)
+scale = Vector3(1.01, 0.57, 0.045)
+material_override = SubResource("dark_screen")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="MeterBar1" type="MeshInstance3D" parent="Switchboard"]
+position = Vector3(-0.4, 0.53, 0.391)
+scale = Vector3(0.041, 0.1, 0.009)
+material_override = SubResource("signal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="MeterBar2" type="MeshInstance3D" parent="Switchboard"]
+position = Vector3(-0.311, 0.565, 0.391)
+scale = Vector3(0.041, 0.17, 0.009)
+material_override = SubResource("signal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="MeterBar3" type="MeshInstance3D" parent="Switchboard"]
+position = Vector3(-0.222, 0.6, 0.391)
+scale = Vector3(0.041, 0.24, 0.009)
+material_override = SubResource("signal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="MeterBar4" type="MeshInstance3D" parent="Switchboard"]
+position = Vector3(-0.133, 0.635, 0.391)
+scale = Vector3(0.041, 0.31, 0.009)
+material_override = SubResource("signal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="MeterBar5" type="MeshInstance3D" parent="Switchboard"]
+position = Vector3(-0.044, 0.53, 0.391)
+scale = Vector3(0.041, 0.1, 0.009)
+material_override = SubResource("signal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="MeterBar6" type="MeshInstance3D" parent="Switchboard"]
+position = Vector3(0.045, 0.565, 0.391)
+scale = Vector3(0.041, 0.17, 0.009)
+material_override = SubResource("signal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="MeterBar7" type="MeshInstance3D" parent="Switchboard"]
+position = Vector3(0.134, 0.6, 0.391)
+scale = Vector3(0.041, 0.24, 0.009)
+material_override = SubResource("signal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="MeterBar8" type="MeshInstance3D" parent="Switchboard"]
+position = Vector3(0.223, 0.635, 0.391)
+scale = Vector3(0.041, 0.31, 0.009)
+material_override = SubResource("signal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="MeterBar9" type="MeshInstance3D" parent="Switchboard"]
+position = Vector3(0.312, 0.53, 0.391)
+scale = Vector3(0.041, 0.1, 0.009)
+material_override = SubResource("amber")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="MeterBar10" type="MeshInstance3D" parent="Switchboard"]
+position = Vector3(0.401, 0.565, 0.391)
+scale = Vector3(0.041, 0.17, 0.009)
+material_override = SubResource("signal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="CoolingSlot1" type="MeshInstance3D" parent="Switchboard"]
+position = Vector3(0, -0.28, 0.289)
+scale = Vector3(1.04, 0.045, 0.025)
+material_override = SubResource("charcoal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="CoolingSlot2" type="MeshInstance3D" parent="Switchboard"]
+position = Vector3(0, -0.4, 0.289)
+scale = Vector3(1.04, 0.045, 0.025)
+material_override = SubResource("charcoal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="CoolingSlot3" type="MeshInstance3D" parent="Switchboard"]
+position = Vector3(0, -0.52, 0.289)
+scale = Vector3(1.04, 0.045, 0.025)
+material_override = SubResource("charcoal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="CoolingSlot4" type="MeshInstance3D" parent="Switchboard"]
+position = Vector3(0, -0.64, 0.289)
+scale = Vector3(1.04, 0.045, 0.025)
+material_override = SubResource("charcoal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="CoolingSlot5" type="MeshInstance3D" parent="Switchboard"]
+position = Vector3(0, -0.76, 0.289)
+scale = Vector3(1.04, 0.045, 0.025)
+material_override = SubResource("charcoal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="CableLeft" type="MeshInstance3D" parent="Switchboard"]
+position = Vector3(-0.46, 1.985, -0.04)
+scale = Vector3(0.084, 1.33, 0.084)
+material_override = SubResource("copper")
+cast_shadow = 0
+mesh = SubResource("cylinder")
+
+[node name="FastenerLeft1" type="MeshInstance3D" parent="Switchboard"]
+position = Vector3(-0.59, 1.2, 0.306)
+scale = Vector3(0.066, 0.066, 0.036)
+material_override = SubResource("hardware")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="FastenerLeft2" type="MeshInstance3D" parent="Switchboard"]
+position = Vector3(-0.59, -1.2, 0.306)
+scale = Vector3(0.066, 0.066, 0.036)
+material_override = SubResource("hardware")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="CableRight" type="MeshInstance3D" parent="Switchboard"]
+position = Vector3(0.46, 1.985, -0.04)
+scale = Vector3(0.084, 1.33, 0.084)
+material_override = SubResource("copper")
+cast_shadow = 0
+mesh = SubResource("cylinder")
+
+[node name="FastenerRight1" type="MeshInstance3D" parent="Switchboard"]
+position = Vector3(0.59, 1.2, 0.306)
+scale = Vector3(0.066, 0.066, 0.036)
+material_override = SubResource("hardware")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="FastenerRight2" type="MeshInstance3D" parent="Switchboard"]
+position = Vector3(0.59, -1.2, 0.306)
+scale = Vector3(0.066, 0.066, 0.036)
+material_override = SubResource("hardware")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="PartsRack" type="Node3D" parent="."]
+position = Vector3(3.3, -0.53, -6.32)
+rotation_degrees = Vector3(0, -9, 0)
+
+[node name="Back" type="MeshInstance3D" parent="PartsRack"]
+position = Vector3(0, 0.34, -0.11)
+scale = Vector3(1.63, 3.3, 0.25)
+material_override = SubResource("charcoal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="LeftPost" type="MeshInstance3D" parent="PartsRack"]
+position = Vector3(-0.8, 0.34, 0.15)
+scale = Vector3(0.11, 3.45, 0.54)
+material_override = SubResource("hardware")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="RightPost" type="MeshInstance3D" parent="PartsRack"]
+position = Vector3(0.8, 0.34, 0.15)
+scale = Vector3(0.11, 3.45, 0.54)
+material_override = SubResource("hardware")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="Shelf1" type="MeshInstance3D" parent="PartsRack"]
+position = Vector3(0, -1.22, 0.18)
+scale = Vector3(1.61, 0.11, 0.67)
+material_override = SubResource("steel")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="Shelf2" type="MeshInstance3D" parent="PartsRack"]
+position = Vector3(0, -0.2, 0.18)
+scale = Vector3(1.61, 0.11, 0.67)
+material_override = SubResource("steel")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="Shelf3" type="MeshInstance3D" parent="PartsRack"]
+position = Vector3(0, 0.82, 0.18)
+scale = Vector3(1.61, 0.11, 0.67)
+material_override = SubResource("steel")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="Shelf4" type="MeshInstance3D" parent="PartsRack"]
+position = Vector3(0, 1.84, 0.18)
+scale = Vector3(1.61, 0.11, 0.67)
+material_override = SubResource("steel")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="PartsBin1" type="MeshInstance3D" parent="PartsRack"]
+position = Vector3(-0.49, -0.54, 0.32)
+scale = Vector3(0.425, 0.28, 0.45)
+material_override = SubResource("paint")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="PartsBin2" type="MeshInstance3D" parent="PartsRack"]
+position = Vector3(0, -0.54, 0.32)
+scale = Vector3(0.425, 0.28, 0.45)
+material_override = SubResource("steel")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="PartsBin3" type="MeshInstance3D" parent="PartsRack"]
+position = Vector3(0.49, -0.54, 0.32)
+scale = Vector3(0.425, 0.28, 0.45)
+material_override = SubResource("paint")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="TestInstrument" type="MeshInstance3D" parent="PartsRack"]
+position = Vector3(0.03, 0.5, 0.29)
+scale = Vector3(1.1, 0.51, 0.51)
+material_override = SubResource("paint")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="InstrumentBezel" type="MeshInstance3D" parent="PartsRack"]
+position = Vector3(0.03, 0.51, 0.561)
+scale = Vector3(0.94, 0.34, 0.055)
+material_override = SubResource("charcoal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="InstrumentStatus" type="MeshInstance3D" parent="PartsRack"]
+position = Vector3(-0.26, 0.51, 0.595)
+scale = Vector3(0.29, 0.105, 0.018)
+material_override = SubResource("amber")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="InstrumentKey1" type="MeshInstance3D" parent="PartsRack"]
+position = Vector3(0.06, 0.51, 0.6)
+scale = Vector3(0.082, 0.083, 0.045)
+material_override = SubResource("hardware")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="InstrumentKey2" type="MeshInstance3D" parent="PartsRack"]
+position = Vector3(0.19, 0.51, 0.6)
+scale = Vector3(0.082, 0.083, 0.045)
+material_override = SubResource("hardware")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="InstrumentKey3" type="MeshInstance3D" parent="PartsRack"]
+position = Vector3(0.32, 0.51, 0.6)
+scale = Vector3(0.082, 0.083, 0.045)
+material_override = SubResource("hardware")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="SpareSpool" type="MeshInstance3D" parent="PartsRack"]
+position = Vector3(-0.27, 2.085, 0.19)
+scale = Vector3(0.49, 0.39, 0.49)
+material_override = SubResource("copper")
+cast_shadow = 0
+mesh = SubResource("cylinder")
+
+[node name="PracticalLights" type="Node3D" parent="."]
+
+[node name="LeftWallHousing" type="MeshInstance3D" parent="PracticalLights"]
+position = Vector3(-4.11, 2.5, -3.42)
+scale = Vector3(0.33, 0.68, 1.44)
+material_override = SubResource("charcoal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="LeftWallDiffuser" type="MeshInstance3D" parent="PracticalLights"]
+position = Vector3(-3.929, 2.5, -3.42)
+scale = Vector3(0.038, 0.115, 1.16)
+material_override = SubResource("signal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="LeftWallBounce" type="OmniLight3D" parent="PracticalLights"]
+position = Vector3(-3.3, 2.35, -3.32)
+light_color = Color(0.53, 0.85, 0.88, 1)
+light_energy = 2.5
+omni_range = 5.8
+
+[node name="RightWallHousing" type="MeshInstance3D" parent="PracticalLights"]
+position = Vector3(4.11, 2.5, -3.42)
+scale = Vector3(0.33, 0.68, 1.44)
+material_override = SubResource("charcoal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="RightWallDiffuser" type="MeshInstance3D" parent="PracticalLights"]
+position = Vector3(3.929, 2.5, -3.42)
+scale = Vector3(0.038, 0.115, 1.16)
+material_override = SubResource("tube")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="RightWallBounce" type="OmniLight3D" parent="PracticalLights"]
+position = Vector3(3.3, 2.35, -3.32)
+light_color = Color(1, 0.71, 0.43, 1)
+light_energy = 2.5
+omni_range = 5.8
+
+[node name="OverheadHousing" type="MeshInstance3D" parent="PracticalLights"]
+position = Vector3(0, 4.02, -2.12)
+scale = Vector3(2.42, 0.27, 0.49)
+material_override = SubResource("charcoal")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="OverheadDiffuser" type="MeshInstance3D" parent="PracticalLights"]
+position = Vector3(0, 3.858, -2.12)
+scale = Vector3(2.16, 0.05, 0.32)
+material_override = SubResource("tube")
+cast_shadow = 0
+mesh = SubResource("box")
+
+[node name="LeftHanger" type="MeshInstance3D" parent="PracticalLights"]
+position = Vector3(-0.98, 4.18, -2.12)
+scale = Vector3(0.073, 0.2, 0.073)
+material_override = SubResource("hardware")
+cast_shadow = 0
+mesh = SubResource("cylinder")
+
+[node name="RightHanger" type="MeshInstance3D" parent="PracticalLights"]
+position = Vector3(0.98, 4.18, -2.12)
+scale = Vector3(0.073, 0.2, 0.073)
+material_override = SubResource("hardware")
+cast_shadow = 0
+mesh = SubResource("cylinder")
+
+[node name="BackWallBounce" type="OmniLight3D" parent="PracticalLights"]
+position = Vector3(0, 2.77, -6.27)
+light_color = Color(0.56, 0.73, 0.8, 1)
+light_energy = 1.5
+omni_range = 4.3

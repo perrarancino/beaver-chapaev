@@ -7,6 +7,7 @@ const Run := preload("res://checker_run.gd")
 const Props := preload("res://checker_props.gd")
 const Profile := preload("res://checker_profile.gd")
 const Zones := preload("res://board_zones.gd")
+const CatalogIcon := preload("res://checker_catalog_icon.gd")
 const FONT := preload("res://assets/fonts/FF_troublemarker.otf")
 const WARM_WHITE := Color("ffead0")
 const GOLD := Color("efbd7b")
@@ -20,6 +21,9 @@ const REWARD_DEPTH := 2.15
 const SHADE_DEPTH := 2.62
 const MENU_DEPTH := 0.95
 const MENU_SCALE := 0.26
+const CATALOG_ITEM_SIZE := Vector2(104, 103)
+const CATALOG_ITEM_GAP := 12
+const CATALOG_SECTION_GAP := 30
 
 var camera: Camera3D
 var profile: Profile
@@ -34,9 +38,7 @@ var _hearth_light: OmniLight3D
 var _menu_firelight: OmniLight3D
 var _interface: CanvasLayer
 var _page: Control
-var _catalog: VBoxContainer
-var _balance: Label
-var _shop_message: Label
+var _catalog_scroll: ScrollContainer
 var _clock := 0.0
 var _focus := -1
 var _hovered := -1
@@ -278,6 +280,8 @@ func _fit() -> float:
 
 
 func _layout() -> void:
+	if mode == "shop" and is_instance_valid(_catalog_scroll):
+		_layout_catalog()
 	var size := get_viewport().get_visible_rect().size
 	var aspect := size.x / maxf(size.y, 1.0)
 	var half_height := SHADE_DEPTH * tan(deg_to_rad(camera.fov * 0.5))
@@ -403,18 +407,22 @@ func _activate(index: int) -> void:
 			2: _open_settings()
 
 
-func _new_page(title: String) -> VBoxContainer:
+func _show_page(shade: Color) -> void:
 	_clear_group()
 	Input.set_default_cursor_shape(Input.CURSOR_ARROW)
 	_page = CenterContainer.new()
 	_interface.add_child(_page)
 	_page.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var backdrop := ColorRect.new()
-	backdrop.color = Color(0.045, 0.026, 0.019, 0.76)
+	backdrop.color = shade
 	_interface.add_child(backdrop)
 	_interface.move_child(backdrop, 0)
 	backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+
+func _new_page(title: String) -> VBoxContainer:
+	_show_page(Color(0.045, 0.026, 0.019, 0.76))
 	var panel := PanelContainer.new()
 	_page.add_child(panel)
 	var frame := StyleBoxFlat.new()
@@ -434,63 +442,138 @@ func _new_page(title: String) -> VBoxContainer:
 
 func _open_shop() -> void:
 	mode = "shop"
-	var column := _new_page("Шашки")
-	_balance = _text(column, "", 18, GOLD)
-	var scroll := ScrollContainer.new()
-	var size := get_viewport().get_visible_rect().size
-	scroll.custom_minimum_size = Vector2(minf(560.0, size.x - 58.0), minf(430.0, size.y * 0.5))
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	column.add_child(scroll)
-	_catalog = VBoxContainer.new()
-	_catalog.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_catalog.add_theme_constant_override("separation", 8)
-	scroll.add_child(_catalog)
-	_shop_message = _text(column, "Открытое попадает в выбор наград.", 15, GOLD)
-	_button(column, "Назад", func() -> void: show_menu(_notice)).grab_focus()
-	_refresh_catalog()
+	_show_page(Color(0.033, 0.022, 0.018, 0.81))
+	_page.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	_page.gui_input.connect(_catalog_background_input)
+
+	_catalog_scroll = ScrollContainer.new()
+	_catalog_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_catalog_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+	_catalog_scroll.follow_focus = true
+	_page.add_child(_catalog_scroll)
+
+	var catalog := VBoxContainer.new()
+	catalog.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	catalog.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	catalog.add_theme_constant_override("separation", CATALOG_SECTION_GAP)
+	_catalog_scroll.add_child(catalog)
+	_add_catalog_items(catalog, Profile.ABILITIES, false)
+	_add_catalog_items(catalog, Profile.POTIONS, true)
+	_layout_catalog()
 
 
-func _refresh_catalog() -> void:
-	for child in _catalog.get_children():
-		_catalog.remove_child(child)
-		child.queue_free()
-	_balance.text = "Монеты  %d" % profile.coins
-	_text(_catalog, "Способности шашек", 19, GOLD)
-	for effect: int in Profile.ABILITIES:
-		var title: String = Checker.ICON_NAMES[effect]
-		_catalog_row(effect, false, title, Checker.ICON_DETAILS[effect])
-	_text(_catalog, "Зелья для луж", 19, GOLD)
-	for effect: int in Profile.POTIONS:
-		var potion: Dictionary = Profile.POTIONS[effect]
-		_catalog_row(effect, true, potion.name, potion.detail)
+func _layout_catalog() -> void:
+	var viewport_size := get_viewport().get_visible_rect().size
+	var window_width := float(get_window().size.x)
+	# Keep the icons readable when the game's virtual canvas shrinks to a narrow window.
+	var page_scale := maxf(1.0, viewport_size.x / maxf(window_width, 1.0))
+	var area := viewport_size / page_scale
+	_page.scale = Vector2.ONE * page_scale
+	_page.size = area
+
+	var max_width := CATALOG_ITEM_SIZE.x * 5 + CATALOG_ITEM_GAP * 4
+	var width := clampf(area.x - 32.0, CATALOG_ITEM_SIZE.x, max_width)
+	var stride := CATALOG_ITEM_SIZE.x + CATALOG_ITEM_GAP
+	var columns := maxi(1, floori((width + CATALOG_ITEM_GAP) / stride))
+	var checker_rows := ceili(float(Profile.ABILITIES.size()) / columns)
+	var potion_rows := ceili(float(Profile.POTIONS.size()) / columns)
+	var rows := checker_rows + potion_rows
+	var height := rows * CATALOG_ITEM_SIZE.y + (rows - 2) * CATALOG_ITEM_GAP + CATALOG_SECTION_GAP
+	_catalog_scroll.custom_minimum_size = Vector2(width, minf(height, maxf(area.y - 52.0, 64.0)))
 
 
-func _catalog_row(effect: int, potion: bool, title: String, detail: String) -> void:
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 14)
-	_catalog.add_child(row)
-	var copy := VBoxContainer.new()
-	copy.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(copy)
-	_text(copy, title, 19, WARM_WHITE)
-	var description := _text(copy, detail, 14, Color("d2b9a1"))
-	description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	var price := profile.cost(effect, potion)
+func _catalog_background_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		if not _catalog_scroll.get_rect().has_point(event.position):
+			_page.accept_event()
+			show_menu(_notice)
+
+
+func _add_catalog_items(parent: VBoxContainer, items: Dictionary, potion: bool) -> void:
+	var row := HFlowContainer.new()
+	row.alignment = FlowContainer.ALIGNMENT_CENTER
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_theme_constant_override("h_separation", CATALOG_ITEM_GAP)
+	row.add_theme_constant_override("v_separation", CATALOG_ITEM_GAP)
+	parent.add_child(row)
+	var empty_style := StyleBoxEmpty.new()
+	for effect: int in items:
+		var button := Button.new()
+		button.custom_minimum_size = CATALOG_ITEM_SIZE
+		for state in ["normal", "hover", "pressed", "focus", "disabled"]:
+			button.add_theme_stylebox_override(state, empty_style)
+		row.add_child(button)
+
+		var content := VBoxContainer.new()
+		content.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		content.add_theme_constant_override("separation", 0)
+		button.add_child(content)
+		content.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+		var icon := CatalogIcon.new()
+		icon.potion = potion
+		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		icon.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		content.add_child(icon)
+		var caption := _text(content, "", 13, GOLD)
+		caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		caption.custom_minimum_size.y = 24
+		caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		caption.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		caption.add_theme_color_override("font_outline_color", Color("170f0c"))
+		caption.add_theme_constant_override("outline_size", 5)
+
+		_write_catalog_caption(effect, potion, button, caption)
+		if profile.is_unlocked(effect, potion):
+			icon.show_item(effect)
+		var highlight := func() -> void:
+			icon.highlighted = button.is_hovered() or button.has_focus()
+		button.mouse_entered.connect(highlight)
+		button.mouse_exited.connect(highlight)
+		button.focus_entered.connect(highlight)
+		button.focus_exited.connect(highlight)
+		button.pressed.connect(_open_catalog_item.bind(effect, potion, button, icon, caption))
+
+
+func _write_catalog_caption(effect: int, potion: bool, button: Button, caption: Label) -> void:
+	var unlocked := profile.is_unlocked(effect, potion)
+	var title: String
+	if unlocked:
+		title = Profile.POTIONS[effect].name if potion else Checker.ICON_NAMES[effect]
+	else:
+		title = "%d монет" % profile.cost(effect, potion)
+	_set_catalog_caption(caption, title, WARM_WHITE if unlocked else GOLD)
+	var locked_name := "Закрытое зелье" if potion else "Закрытая шашка"
+	button.accessibility_name = title if unlocked else "%s, %s" % [locked_name, title]
+	button.mouse_default_cursor_shape = Control.CURSOR_ARROW if unlocked else Control.CURSOR_POINTING_HAND
+
+
+func _set_catalog_caption(caption: Label, title: String, color: Color) -> void:
+	const FONT_SIZE := 13
+	var width := FONT.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, FONT_SIZE).x
+	var fit := minf(1.0, (CATALOG_ITEM_SIZE.x - 4.0) / maxf(width, 1.0))
+	caption.add_theme_font_size_override("font_size", maxi(9, floori(FONT_SIZE * fit)))
+	caption.add_theme_color_override("font_color", color)
+	caption.text = title
+
+
+func _open_catalog_item(effect: int, potion: bool, button: Button, icon: CatalogIcon, caption: Label) -> void:
 	if profile.is_unlocked(effect, potion):
-		var owned := _text(row, "Открыто", 16, GOLD)
-		owned.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	else:
-		var button := _button(row, "%d монет" % price, _buy.bind(effect, potion))
-		button.disabled = profile.coins < price
-		button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		return
+	var result := profile.buy(effect, potion)
+	if result != OK:
+		var message := "Мало монет" if result == ERR_UNAVAILABLE else "Ошибка покупки"
+		if caption.text != message:
+			_set_catalog_caption(caption, message, WARM_WHITE)
+			var feedback := caption.create_tween()
+			feedback.tween_interval(0.95)
+			feedback.tween_callback(_write_catalog_caption.bind(effect, potion, button, caption))
+		return
 
-
-func _buy(effect: int, potion: bool) -> void:
-	if profile.buy(effect, potion) == OK:
-		_shop_message.text = "Теперь может выпасть в наградах."
-		_refresh_catalog()
-	else:
-		_shop_message.text = "Покупка не сохранилась."
+	caption.modulate.a = 0.0
+	await icon.animate_open(effect).finished
+	_write_catalog_caption(effect, potion, button, caption)
+	caption.create_tween().tween_property(caption, "modulate:a", 1.0, 0.14)
 
 
 func _open_settings() -> void:
@@ -528,6 +611,7 @@ func _button(parent: Control, title: String, action: Callable) -> Button:
 
 
 func _clear_page() -> void:
+	_catalog_scroll = null
 	for child in _interface.get_children():
 		_interface.remove_child(child)
 		child.queue_free()

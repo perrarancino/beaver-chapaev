@@ -76,7 +76,7 @@ const ICON_MODELS := {
 	Icon.SNIPER: preload("res://assets/checkers/sniper.fbx"),
 	Icon.EXPLOSIVE: preload("res://assets/checkers/explosive.glb"),
 	Icon.ARMORED: preload("res://assets/checkers/armored.fbx"),
-	Icon.SNOWFLAKE: preload("res://assets/checkers/snowflake.fbx"),
+	Icon.SNOWFLAKE: preload("res://assets/checkers/snowflake.glb"),
 }
 const ICON_TEXTURES := {
 	Icon.SNIPER: [
