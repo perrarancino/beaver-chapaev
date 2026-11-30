@@ -1159,7 +1159,8 @@ func _trigger_contact(piece: Checker, other: Checker) -> void:
 			if not piece.lightning_used:
 				piece.lightning_used = true
 				lightning.append({"side": piece.side, "next": other,
-					"origin": _on_board(piece.global_position), "visual_origin": piece.global_position,
+					"origin": _on_board(piece.global_position),
+					"visual_origin": piece.global_position + Vector3.UP * piece.half_height,
 					"seen": [], "delay": 0.0, "power": piece.zone_power})
 		Checker.Icon.STICKY:
 			if not other.is_intangible() and not piece.glued and not other.glued:
@@ -1285,15 +1286,12 @@ func _lightning_hop(chain: Dictionary) -> bool:
 	if chain.seen.is_empty():
 		checker_lightning_sound.play()
 	var endpoint := _on_board(target.global_position)
-	var bolt_height := Vector3.UP * 0.08
-	strike_effects.lightning_arc(board_pivot.to_local(chain.visual_origin + bolt_height),
-		board_pivot.to_local(target.global_position + bolt_height))
-	var hop_direction: Vector3 = board_pivot.global_basis.inverse() * (endpoint - chain.origin)
-	strike_effects.impact(target.position, hop_direction, 0.3, Checker.Icon.LIGHTNING, true)
+	var target_top := target.global_position + Vector3.UP * target.half_height
+	strike_effects.lightning_arc(board_pivot.to_local(chain.visual_origin), board_pivot.to_local(target_top))
 	_push(target, (endpoint - chain.origin).normalized() * (0.56 * chain.power))
 	chain.seen.append(target)
 	chain.origin = endpoint
-	chain.visual_origin = target.global_position
+	chain.visual_origin = target_top
 	chain.next = null
 	chain.delay = 0.10
 	return chain.seen.size() < roundi(4.0 * chain.power)
