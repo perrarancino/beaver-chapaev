@@ -278,7 +278,7 @@ func _profile(sample: Sample, lag: float, taper: float) -> float:
 
 
 func _trail_color(piece: Checker) -> Color:
-	match piece.icon:
+	match piece.ability:
 		Checker.Icon.SNOWFLAKE: return Color(0.035, 0.40, 1.0)
 		Checker.Icon.LIGHTNING: return Color(0.035, 0.19, 1.0)
 		Checker.Icon.EXPLOSIVE: return Color(1.0, 0.86, 0.016)

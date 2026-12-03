@@ -9,11 +9,14 @@ const ABILITIES := {
 	Checker.Icon.ARMORED: 0,
 	Checker.Icon.SNOWFLAKE: 0,
 	Checker.Icon.EXPLOSIVE: 0,
+	Checker.Icon.SNIPER: 0,
 	Checker.Icon.RUBBER: 25,
 	Checker.Icon.STICKY: 35,
 	Checker.Icon.GHOST: 45,
 	Checker.Icon.FLOATING: 55,
 	Checker.Icon.LIGHTNING: 65,
+	Checker.Icon.UNSTOPPABLE: 40,
+	Checker.Icon.LUCKY: 50,
 }
 const POTIONS := {
 	Zones.Kind.SPEED: {"name": "Ускоряющее", "detail": "Лужа разгоняет шашки, которые через неё проезжают.", "cost": 0},

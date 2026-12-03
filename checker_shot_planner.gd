@@ -171,7 +171,7 @@ func _slide(piece: Checker, origin: Vector3, initial_velocity: Vector3, rails: R
 			target = null
 
 		var end := origin + direction * distance
-		var zone := zones.first_entry(origin, end, result.visited)
+		var zone := null if piece.ignores_puddles() else zones.first_entry(origin, end, result.visited)
 		if zone:
 			var fraction := zone.entry_fraction(Vector2(origin.x, origin.z), Vector2(end.x, end.z))
 			distance *= fraction
@@ -190,10 +190,10 @@ func _slide(piece: Checker, origin: Vector3, initial_velocity: Vector3, rails: R
 					break
 				Zones.Kind.SPEED: result.velocity *= Zones.SPEED_MULTIPLIER
 				Zones.Kind.POWER:
-					if piece.icon == Checker.Icon.SNOWFLAKE:
+					if piece.ability == Checker.Icon.SNOWFLAKE:
 						result.drag = 0.04 / Zones.POWER_MULTIPLIER
 						result.friction = Checker.ICE_FRICTION * Checker.SLIDE_GRAVITY / Zones.POWER_MULTIPLIER
-					elif piece.icon == Checker.Icon.ARMORED:
+					elif piece.ability == Checker.Icon.ARMORED:
 						result.mass = Checker.ARMORED_MASS * Zones.POWER_MULTIPLIER
 				Zones.Kind.SHRINK:
 					result.radius = Checker.RADIUS * Zones.SHRINK_SCALE
@@ -238,15 +238,15 @@ func _score_shot(piece: Checker, shot: Slide, rails: Rails, zones: Zones, obstac
 		transferred = normal * momentum * shot.mass
 		if piece.glued or target.glued:
 			transferred *= 0.65
-		elif piece.icon == Checker.Icon.STICKY or target.icon == Checker.Icon.STICKY:
+		elif piece.ability == Checker.Icon.STICKY or target.ability == Checker.Icon.STICKY:
 			launched = shot.velocity * shot.mass / (shot.mass + target.mass)
 			transferred = launched
 
 	var striker_end := _slide(piece, shot.position, launched, rails, zones, obstacles, target, shot)
 	var target_end := _slide(target, center, transferred, rails, zones, obstacles, piece)
-	if rival and target.icon == Checker.Icon.EXPLOSIVE and not target.exploded:
+	if rival and target.ability == Checker.Icon.EXPLOSIVE and not target.exploded:
 		contact_score -= 0.48 if striker_end.position.distance_squared_to(target_end.position) < 0.85 else 0.18
-	if rival and target.icon == Checker.Icon.LIGHTNING:
+	if rival and target.ability == Checker.Icon.LIGHTNING:
 		contact_score -= 0.20
 	return contact_score + _position_score(piece, striker_end, completed_turns) + _position_score(target, target_end, completed_turns)
 
@@ -257,7 +257,7 @@ func _position_score(piece: Checker, result: Slide, completed_turns: int) -> flo
 	var was_hovering := piece.hovering and piece.hover_started_turn < completed_turns
 	var lost := result.exited or (was_hovering and landing >= Rails.TABLE_RADIUS - 0.025)
 	if lost:
-		var can_hover := piece.icon == Checker.Icon.FLOATING and not piece.float_used
+		var can_hover := piece.ability == Checker.Icon.FLOATING and not piece.float_used
 		if ally:
 			return -3.0 if can_hover else -10.0
 		return 3.3 if can_hover else 8.0

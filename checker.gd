@@ -6,7 +6,12 @@ const HALF_HEIGHT := 0.068
 const PIXELS_PER_UNIT := 100.0
 const SLIDE_GRAVITY := 9.8
 const TABLE_FRICTION := 5.4
+const REST_SPEED_SQUARED := 0.0025
+const IMPACT_SPEED := 0.32
+const FLOAT_RANGE := RADIUS * 6.0
 const FUSE_DURATION := 2.0
+const BLAST_RANGE := 1.12
+const BLAST_STRENGTH := 5.2
 const FUSE_TIP := Vector3(0.792, 0.613, -0.352)
 const FuseSparks := preload("res://assets/FX/checker_fuse.gd")
 const KNOCKOUT_HOLD := 0.22
@@ -36,6 +41,7 @@ static var wind_mesh: CylinderMesh
 
 enum Icon {
 	NONE, GHOST, SNIPER, EXPLOSIVE, ARMORED, SNOWFLAKE, FLOATING, LIGHTNING, STICKY, RUBBER,
+	LUCKY, UNSTOPPABLE,
 }
 
 signal struck(other: Checker)
@@ -43,6 +49,7 @@ signal struck(other: Checker)
 const ICON_NAMES := {
 	Icon.NONE: "Обычная",
 	Icon.GHOST: "Призрачная",
+	Icon.SNIPER: "Снайперская",
 	Icon.EXPLOSIVE: "Взрывная",
 	Icon.ARMORED: "Тяжёлая",
 	Icon.SNOWFLAKE: "Ледяная",
@@ -50,10 +57,13 @@ const ICON_NAMES := {
 	Icon.LIGHTNING: "Молниеносная",
 	Icon.STICKY: "Липкая",
 	Icon.RUBBER: "Резиновая",
+	Icon.LUCKY: "Шашка удачи",
+	Icon.UNSTOPPABLE: "Неудержимая",
 }
 const ICON_DETAILS := {
 	Icon.NONE: "Стандартная шашка.",
 	Icon.GHOST: "До первого удара неуязвима. При первом ударе проходит сквозь шашки, активирует их свойства, а после остановки становится твёрдой.",
+	Icon.SNIPER: "При прицеливании лазер показывает путь шашки, рикошеты и конечную точку.",
 	Icon.EXPLOSIVE: "Через 2 секунды после первого столкновения расталкивает соседей взрывом.",
 	Icon.ARMORED: "Скользит медленнее и толкает другие шашки без собственного отскока.",
 	Icon.SNOWFLAKE: "Разгоняется сильнее и дольше скользит.",
@@ -61,24 +71,44 @@ const ICON_DETAILS := {
 	Icon.LIGHTNING: "При столкновении пускает цепь молний, которая слегка толкает вражеские шашки.",
 	Icon.STICKY: "При столкновении сцепляется с другой шашкой, пока одна из них не покинет поле.",
 	Icon.RUBBER: "Сильно отскакивает от шашек и препятствий.",
+	Icon.LUCKY: "В начале каждого хода получает случайную способность до конца хода. Иногда способность не выпадает.",
+	Icon.UNSTOPPABLE: "Игнорирует все эффекты разлитых зелий.",
 }
+const LUCKY_ROLLS: Array[Icon] = [
+	Icon.NONE, Icon.GHOST, Icon.SNIPER, Icon.EXPLOSIVE, Icon.ARMORED, Icon.SNOWFLAKE,
+	Icon.FLOATING, Icon.LIGHTNING, Icon.STICKY, Icon.RUBBER, Icon.UNSTOPPABLE,
+]
 const ICON_RADIUS := 0.101
 const ORDINARY_ICON_RADIUS := ICON_RADIUS * 0.70
 const ICON_DEPTH := 0.029
 const ICON_SEAT := 0.047
 const ICON_MODELS := {
 	Icon.NONE: preload("res://assets/checkers/ordinary.fbx"),
-	Icon.FLOATING: preload("res://assets/checkers/floating.fbx"),
+	Icon.FLOATING: preload("res://assets/checkers/floating_emblem.glb"),
 	Icon.LIGHTNING: preload("res://assets/checkers/lightning.fbx"),
-	Icon.STICKY: preload("res://assets/checkers/sticky.fbx"),
-	Icon.RUBBER: preload("res://assets/checkers/rubber.fbx"),
-	Icon.GHOST: preload("res://assets/checkers/ghost.glb"),
-	Icon.SNIPER: preload("res://assets/checkers/sniper.fbx"),
+	Icon.STICKY: preload("res://assets/checkers/sticky_emblem.glb"),
+	Icon.RUBBER: preload("res://assets/checkers/rubber_emblem.glb"),
+	Icon.GHOST: preload("res://assets/checkers/ghost_emblem.glb"),
+	Icon.SNIPER: preload("res://assets/checkers/sniper_emblem.glb"),
 	Icon.EXPLOSIVE: preload("res://assets/checkers/explosive.glb"),
 	Icon.ARMORED: preload("res://assets/checkers/armored.fbx"),
 	Icon.SNOWFLAKE: preload("res://assets/checkers/snowflake.glb"),
+	Icon.LUCKY: preload("res://assets/checkers/lucky.glb"),
+	Icon.UNSTOPPABLE: preload("res://assets/checkers/unstoppable.glb"),
 }
 const ICON_TEXTURES := {
+	Icon.LUCKY: [
+		preload("res://assets/checkers/lucky_albedo.webp"),
+		preload("res://assets/checkers/lucky_normal.webp"),
+	],
+	Icon.UNSTOPPABLE: [
+		preload("res://assets/checkers/unstoppable_albedo.webp"),
+		preload("res://assets/checkers/unstoppable_normal.webp"),
+	],
+	Icon.GHOST: [
+		preload("res://assets/checkers/ghost_albedo.webp"),
+		preload("res://assets/checkers/ghost_normal.webp"),
+	],
 	Icon.SNIPER: [
 		preload("res://assets/checkers/sniper_albedo.webp"),
 		preload("res://assets/checkers/sniper_normal.webp"),
@@ -96,7 +126,7 @@ const ICON_TEXTURES := {
 		preload("res://assets/checkers/lightning_normal.webp"),
 	],
 	Icon.STICKY: [
-		preload("res://assets/checkers/sticky_albedo.webp"),
+		preload("res://assets/checkers/magnet_albedo.webp"),
 		preload("res://assets/checkers/sticky_normal.webp"),
 	],
 	Icon.RUBBER: [
@@ -119,13 +149,15 @@ const ICON_TEXTURES := {
 
 @export_enum("Light", "Dark") var side: int = 0
 @export var icon: Icon = Icon.NONE
+var ability: Icon:
+	get: return _lucky_ability if icon == Icon.LUCKY else icon
+var _lucky_ability := Icon.NONE
 var falling := false
 var slot := -1
 var incoming_velocity := Vector3.ZERO
 var fuse := -1.0
 var exploded := false
 var fuse_origin := Vector3.ZERO
-var _fuse_tip := Vector3.ZERO
 var _fuse_sparks: FuseSparks
 var lightning_used := false
 var ghost_spent := false
@@ -209,9 +241,12 @@ func _ready() -> void:
 	if icon == Icon.SNOWFLAKE or icon == Icon.EXPLOSIVE or icon == Icon.LIGHTNING:
 		_coat_surface()
 		_add_surface_rim()
-	elif icon == Icon.FLOATING:
+	elif icon == Icon.FLOATING or icon == Icon.LUCKY:
 		_add_wind()
-	_build_emblem()
+		wind_effect.visible = icon == Icon.FLOATING
+	var emblem := _build_emblem(icon)
+	emblem.name = "Emblem"
+	visual.add_child(emblem)
 	if is_intangible():
 		_apply_ghost_look()
 	reset_physics_interpolation()
@@ -283,11 +318,33 @@ func set_zone_power(multiplier: float) -> void:
 	_refresh_contact_properties()
 
 
+func roll_lucky_ability(rng: RandomNumberGenerator) -> void:
+	if icon != Icon.LUCKY:
+		return
+	if is_intangible():
+		spend_ghost()
+	_lucky_ability = LUCKY_ROLLS[rng.randi_range(0, LUCKY_ROLLS.size() - 1)]
+	ghost_spent = false
+	exploded = false
+	if not hovering:
+		float_used = false
+	wind_effect.visible = ability == Icon.FLOATING or hovering
+	_refresh_contact_properties()
+	if ability == Icon.GHOST:
+		planar_body.collision_layer = 0
+		planar_body.collision_mask = 0
+		_apply_ghost_look()
+
+
+func ignores_puddles() -> bool:
+	return ability == Icon.UNSTOPPABLE
+
+
 func _refresh_contact_properties() -> void:
-	planar_body.mass = ARMORED_MASS * zone_power if icon == Icon.ARMORED else 1.0
-	planar_body.linear_damp = 0.04 / zone_power if icon == Icon.SNOWFLAKE else NORMAL_DAMP
-	contact_material.friction = ICE_FRICTION / zone_power if icon == Icon.SNOWFLAKE else NORMAL_FRICTION
-	match icon:
+	planar_body.mass = ARMORED_MASS * zone_power if ability == Icon.ARMORED else 1.0
+	planar_body.linear_damp = 0.04 / zone_power if ability == Icon.SNOWFLAKE else NORMAL_DAMP
+	contact_material.friction = ICE_FRICTION / zone_power if ability == Icon.SNOWFLAKE else NORMAL_FRICTION
+	match ability:
 		Icon.RUBBER: contact_material.bounce = minf(0.96, RUBBER_BOUNCE * zone_power)
 		Icon.ARMORED: contact_material.bounce = 0.0
 		_: contact_material.bounce = NORMAL_BOUNCE
@@ -311,10 +368,13 @@ func resize_in_zone(multiplier: float) -> void:
 func apply_slide_friction(delta: float, stopping_distance := INF) -> void:
 	if planar_body.sleeping:
 		return
-	var braking := maxf(contact_material.friction * SLIDE_GRAVITY,
-		linear_velocity.length_squared() / (2.0 * stopping_distance))
 	planar_body.linear_velocity = planar_body.linear_velocity.move_toward(
-		Vector2.ZERO, braking * PIXELS_PER_UNIT * delta)
+		Vector2.ZERO, braking(linear_velocity.length_squared(), contact_material.friction,
+			stopping_distance) * PIXELS_PER_UNIT * delta)
+
+
+static func braking(speed_squared: float, friction: float, stopping_distance: float) -> float:
+	return maxf(friction * SLIDE_GRAVITY, speed_squared / (2.0 * stopping_distance))
 
 
 func apply_planar_impulse(velocity: Vector3, offset: Vector3) -> void:
@@ -540,11 +600,13 @@ func _add_wind() -> void:
 
 func _set_wind_lift(amount: float) -> void:
 	wind_lift = amount
+	if is_zero_approx(amount) and icon == Icon.LUCKY and ability != Icon.FLOATING and not hovering:
+		wind_effect.hide()
 	wind_effect.set_instance_shader_parameter("hover_amount", amount)
 
 
-func _build_emblem() -> void:
-	var model := (ICON_MODELS[icon] as PackedScene).instantiate() as Node3D
+func _build_emblem(kind: Icon) -> Node3D:
+	var model := (ICON_MODELS[kind] as PackedScene).instantiate() as Node3D
 	var emblem := model.get_child(0) as MeshInstance3D
 	var bounds := emblem.get_aabb()
 	var center := bounds.get_center()
@@ -552,32 +614,28 @@ func _build_emblem() -> void:
 	var vertices: PackedVector3Array = emblem.mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
 	for vertex in vertices:
 		radius_squared = maxf(radius_squared, Vector2(vertex.x - center.x, vertex.y - center.y).length_squared())
-	var face_radius := ORDINARY_ICON_RADIUS if icon == Icon.NONE else ICON_RADIUS
+	var face_radius := ORDINARY_ICON_RADIUS if kind == Icon.NONE else ICON_RADIUS
 	var face_scale := face_radius / sqrt(radius_squared)
-	var depth_scale := face_scale if icon == Icon.EXPLOSIVE else ICON_DEPTH / bounds.size.z
+	var depth_scale := face_scale if kind == Icon.EXPLOSIVE else ICON_DEPTH / bounds.size.z
 	# Imported emblems face +Z. Lay them face-up with the underside seated in the insert.
 	var basis := Basis(Vector3.RIGHT, -PI / 2.0).scaled(Vector3(face_scale, depth_scale, face_scale))
 	var underside := Vector3(center.x, center.y, bounds.position.z)
 	emblem.transform = Transform3D(basis, Vector3.UP * ICON_SEAT - basis * underside)
 	emblem.layers = 3
-	if icon == Icon.EXPLOSIVE:
-		# The tip is authored in the emblem mesh, before its fit to the checker.
-		_fuse_tip = emblem.transform * FUSE_TIP + Vector3.UP * 0.006
-	if ICON_TEXTURES.has(icon):
-		var textures: Array = ICON_TEXTURES[icon]
+	if ICON_TEXTURES.has(kind):
+		var textures: Array = ICON_TEXTURES[kind]
 		var material := StandardMaterial3D.new()
 		material.albedo_texture = textures[0]
-		material.roughness = 0.52
-		material.normal_enabled = true
-		material.normal_texture = textures[1]
 		material.emission_enabled = true
 		material.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
 		material.emission_texture = textures[0]
 		material.emission = Color.WHITE
 		material.emission_energy_multiplier = 0.23
+		material.roughness = 0.52
+		material.normal_enabled = true
+		material.normal_texture = textures[1]
 		emblem.material_override = material
-	model.name = "Emblem"
-	$Visual.add_child(model)
+	return model
 
 
 func _report_contact(body: Node) -> void:
@@ -590,7 +648,12 @@ func start_fuse() -> void:
 	fuse = FUSE_DURATION
 	fuse_origin = global_position
 	_fuse_sparks = FuseSparks.new()
-	_fuse_sparks.position = _fuse_tip
+	var tip := Vector3.UP * (ICON_SEAT + ICON_DEPTH)
+	if icon == Icon.EXPLOSIVE:
+		var model := visual.get_node("Emblem") as Node3D
+		var emblem := model.get_child(0) as MeshInstance3D
+		tip = model.transform * (emblem.transform * FUSE_TIP)
+	_fuse_sparks.position = tip + Vector3.UP * 0.006
 	visual.add_child(_fuse_sparks)
 
 
@@ -610,7 +673,7 @@ func finish_fuse() -> void:
 
 
 func is_intangible() -> bool:
-	return teleport_dropping or (icon == Icon.GHOST and not ghost_spent)
+	return teleport_dropping or (ability == Icon.GHOST and not ghost_spent)
 
 
 func spend_ghost() -> void:
@@ -625,12 +688,17 @@ func spend_ghost() -> void:
 
 
 func is_in_motion() -> bool:
-	return not planar_body.sleeping and (linear_velocity.length_squared() > 0.0025
+	return not planar_body.sleeping and (linear_velocity.length_squared() > REST_SPEED_SQUARED
 		or absf(planar_body.angular_velocity) > 0.6)
 
 
+static func blast_velocity(offset: Vector3, power: float) -> Vector3:
+	var strength := BLAST_STRENGTH * power * (1.0 - offset.length() / (BLAST_RANGE * power))
+	return offset.normalized() * maxf(strength, 0.0)
+
+
 func shot_multiplier() -> float:
-	match icon:
+	match ability:
 		Icon.SNOWFLAKE: return 1.0 + 0.15 * zone_power
 		Icon.ARMORED: return 1.0 + 0.50 * zone_power
 		_: return 1.0

@@ -4,6 +4,7 @@ enum Mode { IDLE, HIT, FALL, RETURN }
 var mode := Mode.IDLE
 var skipped := false
 const HIT_DURATION := 2.0
+const HIT_SPEED := 0.18
 const RETURN_DURATION := 0.26
 const CLOSEUP_DURATION := HIT_DURATION - RETURN_DURATION
 const ORBIT_ANGLE := PI / 18.0
@@ -48,7 +49,7 @@ func _begin(next_mode: Mode, speed: float) -> void:
 func hit(point: Vector3, foreground := Vector3.INF) -> void:
 	if skipped or mode == Mode.FALL:
 		return
-	_begin(Mode.HIT, 0.18)
+	_begin(Mode.HIT, HIT_SPEED)
 	focus = point
 	var side := (home.origin - point).slide(Vector3.UP).normalized()
 	offset = side * 1.10 + Vector3.UP * 0.91

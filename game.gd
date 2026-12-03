@@ -4,6 +4,7 @@ const Beaver := preload("res://beaver.gd")
 const Run := preload("res://checker_run.gd")
 const MatchHud := preload("res://checker_match_hud.gd")
 const ShotPlanner := preload("res://checker_shot_planner.gd")
+const Trajectory := preload("res://checker_trajectory.gd")
 const Profile := preload("res://checker_profile.gd")
 const Presentation := preload("res://checker_presentation.gd")
 const Props := preload("res://checker_props.gd")
@@ -17,6 +18,7 @@ const CheckerStrikeEffects := preload("res://assets/FX/checker_strike_effects.gd
 const CheckerTrails := preload("res://assets/FX/checker_trails.gd")
 const CheckerBlast := preload("res://assets/FX/checker_blast.gd")
 const STICKY_SLIME_SHADER := preload("res://assets/FX/checker_sticky_slime.gdshader")
+const SNIPER_LASER_SHADER := preload("res://assets/FX/checker_sniper_laser.gdshader")
 const MUSIC_TRACKS: Array[String] = [
 	"res://assets/music/khitryi_umysel.mp3",
 	"res://assets/music/balalaechnyi_manevr.mp3",
@@ -30,7 +32,6 @@ const FLOOR_Y := -2.1
 const ROOM_FLOOR := Rect2(-7.50, -9.30, 14.98, 16.72)
 const PIECE_Y := 0.07
 const TURN_REST_TIME := 0.083
-const MIN_RAIL_BOUNCE_SPEED := 0.025
 const CAMERA_SCROLL_STEP := 0.125
 const CAMERA_SCROLL_SPEED := 11.0
 const BOARD_ROTATION_SPEED := 0.006
@@ -49,7 +50,7 @@ const OPPONENT_DIFFICULTIES := [
 ]
 const BOARD_CAMERA_POSITION := Vector3(0.0, 4.35, 4.45)
 const FLOAT_HEIGHT := 0.27
-const FLOAT_RANGE := Checker.RADIUS * 6.0
+const FLOAT_RANGE := Checker.FLOAT_RANGE
 const FLOAT_LIFT_SPEED := 1.35
 const PIECE_CLEARANCE := 0.008
 const SHOT_IMPULSE := 3.0
@@ -110,7 +111,10 @@ var match_hud := MatchHud.new()
 var score_popups := Control.new()
 var preview: MeshInstance3D
 var preview_mesh := ImmediateMesh.new()
-var preview_material := StandardMaterial3D.new()
+var preview_material := ShaderMaterial.new()
+var preview_launch := Vector3.ZERO
+var preview_spin := 0.0
+var trajectory := Trajectory.new()
 var effects_mesh := ImmediateMesh.new()
 var effects_material := StandardMaterial3D.new()
 var strike_effects := CheckerStrikeEffects.new()
@@ -807,6 +811,7 @@ func _cancel_aim() -> void:
 	strike_offset = Vector3.ZERO
 	aim_arrow.hide()
 	preview.hide()
+	preview_launch = Vector3.ZERO
 
 func _end_player_drag() -> void:
 	_end_nose_drag()
@@ -815,11 +820,16 @@ func _end_player_drag() -> void:
 
 func _draw_aim(shot: Vector3) -> void:
 	aim_arrow.visible = not shot.is_zero_approx()
-	preview.hide()
 	if not aim_arrow.visible:
+		preview.hide()
 		return
 	var direction := shot.normalized()
 	var strength := shot.length()
+	if selected.ability == Checker.Icon.SNIPER:
+		aim_arrow.hide()
+		_draw_trajectory(selected, direction, strength)
+		return
+	preview.hide()
 	var power := clampf(strength / MAX_PULL_STRENGTH, 0.0, 1.0)
 	var start := _on_board(selected.global_position) + direction * (selected.radius + 0.025)
 	var length := lerpf(0.46, 1.72, power)
@@ -833,21 +843,19 @@ func _draw_aim(shot: Vector3) -> void:
 	aim_material.set_shader_parameter("arrow_length", length)
 	aim_material.set_shader_parameter("pull_amount",
 		clampf(inverse_lerp(MIN_PULL_STRENGTH, MAX_PULL_STRENGTH, strength), 0.0, 1.0))
-	if selected.icon == Checker.Icon.SNIPER:
-		_draw_trajectory(selected, shot)
 
 func _build_preview() -> void:
-	preview_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	preview_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	preview_material.no_depth_test = true
-	preview_material.cull_mode = BaseMaterial3D.CULL_DISABLED
-	preview_material.albedo_color = Color("f0d7a2d9")
+	preview_material.shader = SNIPER_LASER_SHADER
 	preview_material.render_priority = 90
 	preview = MeshInstance3D.new()
 	preview.mesh = preview_mesh
 	preview.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	preview.hide()
 	add_child(preview)
-	effects_material = preview_material.duplicate() as StandardMaterial3D
+	effects_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	effects_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	effects_material.no_depth_test = true
+	effects_material.cull_mode = BaseMaterial3D.CULL_DISABLED
 	effects_material.vertex_color_use_as_albedo = true
 	effects_material.albedo_color = Color.WHITE
 	effects_material.render_priority = 80
@@ -865,91 +873,70 @@ func _edge_distance(start: Vector3, direction: Vector3, margin := 0.015) -> floa
 	return Rails.ray_exit_distance(Vector2(origin.x, origin.z),
 		Vector2(local_direction.x, local_direction.z), TABLE_RADIUS - margin)
 
-func _draw_trajectory(piece: Checker, shot: Vector3) -> void:
-	var origin := _on_board(piece.global_position)
-	var velocity := shot * SHOT_IMPULSE * piece.shot_multiplier() / piece.mass
+func _draw_trajectory(piece: Checker, direction: Vector3, strength: float) -> void:
+	var to_board := board_pivot.global_basis.inverse()
+	var launch := to_board * _shot_velocity(piece, direction, strength)
+	var lever := to_board * _shot_lever(piece, direction, strike_offset)
+	var spin := 2.0 * lever.cross(launch).y / (piece.radius * piece.radius)
 	if piece.zone_speed_pending:
-		velocity *= BoardZones.SPEED_MULTIPLIER
-	var radius := piece.radius
-	var drag := piece.planar_body.linear_damp
-	var friction := piece.contact_material.friction * Checker.SLIDE_GRAVITY
-	var visited := piece.zone_hits
-	var previous := piece
-	var rail_boost_available := true
-	var displayed := false
-	preview_mesh.clear_surfaces()
-	for segment in 7:
-		var speed := velocity.length()
-		if speed < 0.12:
-			break
-		var direction := velocity / speed
-		var slide_distance := Checker.slide_distance(speed, drag, friction)
-		var distance := minf(slide_distance, _edge_distance(origin, direction))
-		var local_origin := board_pivot.to_local(origin)
-		var local_direction := board_pivot.global_basis.inverse() * direction
-		var rail := rails.trace(local_origin, local_direction, distance, radius)
-		if rail != null:
-			distance = rail.distance
-		var target: Checker
-		for other in pieces:
-			if other == piece or other == previous or other.falling or other.is_intangible():
-				continue
-			var offset := _on_board(other.global_position) - origin
-			var intersection := Checker.sweep_disc(offset, direction, radius + other.radius)
-			if intersection < distance:
-				target = other
-				distance = intersection
-		var local_end := local_origin + local_direction * distance
-		var zone := zones.first_entry(local_origin, local_end, visited)
-		if zone:
-			distance *= zone.entry_fraction(Vector2(local_origin.x, local_origin.z), Vector2(local_end.x, local_end.z))
-		var dash_offset := radius + 0.025 if segment == 0 else 0.0
-		if distance > maxf(dash_offset, 0.025):
-			if not displayed:
-				preview_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES, preview_material)
-				displayed = true
-			while dash_offset < distance:
-				_draw_line(preview_mesh, origin + direction * dash_offset, origin + direction * minf(dash_offset + 0.055, distance), 0.011)
-				dash_offset += 0.10
-		if zone and zone.kind == BoardZones.Kind.TELEPORT:
-			break
-		if zone == null and target == null and rail == null:
-			break
-		origin += direction * distance
-		# Estimate speed at impact with the same sliding and damping as a normal checker.
-		velocity = direction * Checker.speed_after_slide(speed, drag, friction, slide_distance - distance)
-		if zone:
-			visited |= 1 << zone.kind
-			match zone.kind:
-				BoardZones.Kind.SPEED: velocity *= BoardZones.SPEED_MULTIPLIER
-				BoardZones.Kind.POWER:
-					if piece.icon == Checker.Icon.SNOWFLAKE:
-						drag /= BoardZones.POWER_MULTIPLIER
-						friction /= BoardZones.POWER_MULTIPLIER
-				BoardZones.Kind.SHRINK:
-					radius = Checker.RADIUS * BoardZones.SHRINK_SCALE
-					visited &= ~(1 << BoardZones.Kind.GROW)
-				BoardZones.Kind.GROW:
-					radius = Checker.RADIUS * BoardZones.GROW_SCALE
-					visited &= ~(1 << BoardZones.Kind.SHRINK)
-		elif target != null:
-			var normal := origin.direction_to(_on_board(target.global_position))
-			var bounce := piece.contact_material.bounce + target.contact_material.bounce
-			var share := target.mass / (piece.mass + target.mass)
-			velocity -= normal * velocity.dot(normal) * (1.0 + bounce) * share
-			previous = target
-		else:
-			var local_velocity := local_direction * velocity.length()
-			if local_velocity.dot(rail.normal) <= MIN_RAIL_BOUNCE_SPEED:
-				break
-			velocity = board_pivot.global_basis * Rails.reflected_velocity(
-				local_velocity, rail.normal, rail_boost_available)
-			rail_boost_available = false
-			origin -= (board_pivot.global_basis * rail.normal) * 0.006
-			previous = piece
-	if displayed:
-		preview_mesh.surface_end()
+		launch *= BoardZones.SPEED_MULTIPLIER
+	if launch.is_equal_approx(preview_launch) and is_equal_approx(spin, preview_spin):
 		preview.show()
+		return
+	preview_launch = launch
+	preview_spin = spin
+	var path := trajectory.trace(piece, launch, spin, pieces, rails, zones)
+	var beam := Color("ff794a")
+	preview_mesh.clear_surfaces()
+	preview_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES, preview_material)
+	var traveled := 0.0
+	for i in range(1, path.points.size()):
+		var start := _laser_point(path.points[i - 1])
+		var finish := _laser_point(path.points[i])
+		var length := start.distance_to(finish)
+		var clip := clampf(piece.radius + 0.018 - traveled, 0.0, length)
+		if clip < length:
+			_laser_strip(start.lerp(finish, clip / length), finish, 0.103, traveled + clip, beam)
+		traveled += length
+	for impact in path.impacts:
+		_laser_marker(_laser_point(impact), 0.046, beam, false)
+	var end_color := Color("ffd16e")
+	match path.end:
+		Trajectory.End.EDGE: end_color = Color("ff4848")
+		Trajectory.End.TELEPORT: end_color = Color("ca91ff")
+		Trajectory.End.SPECIAL: end_color = Color("ceadbe")
+	_laser_marker(_laser_point(path.points[-1]), 0.105, end_color, true)
+	preview_mesh.surface_end()
+	preview.show()
+
+
+func _laser_point(point: Vector3) -> Vector3:
+	return board_pivot.to_global(point) + Vector3.UP * 0.105
+
+
+func _laser_marker(center: Vector3, radius: float, color: Color, crosshair: bool) -> void:
+	for i in 32:
+		var start := center + Vector3.RIGHT.rotated(Vector3.UP, TAU * i / 32.0) * radius
+		var finish := center + Vector3.RIGHT.rotated(Vector3.UP, TAU * (i + 1) / 32.0) * radius
+		_laser_strip(start, finish, 0.041, 0.0, color)
+	if crosshair:
+		for axis in [Vector3.RIGHT, Vector3.FORWARD, Vector3.LEFT, Vector3.BACK]:
+			_laser_strip(center + axis * radius * 0.73, center + axis * radius * 1.33, 0.052, 0.0, color)
+		_laser_strip(center - Vector3.RIGHT * 0.018, center + Vector3.RIGHT * 0.018, 0.042, 0.0, color)
+
+
+func _laser_strip(start: Vector3, finish: Vector3, width: float, distance: float, color: Color) -> void:
+	var across := (finish - start).normalized().cross(Vector3.UP) * width * 0.5
+	var end_distance := distance + start.distance_to(finish)
+	preview_mesh.surface_set_color(color)
+	for point in [
+		[start + across, Vector2(distance, 0.0)], [finish + across, Vector2(end_distance, 0.0)],
+		[finish - across, Vector2(end_distance, 1.0)], [start + across, Vector2(distance, 0.0)],
+		[finish - across, Vector2(end_distance, 1.0)], [start - across, Vector2(distance, 1.0)],
+	]:
+		preview_mesh.surface_set_uv(point[1])
+		preview_mesh.surface_add_vertex(point[0])
+
 
 func _draw_line(mesh: ImmediateMesh, start: Vector3, end: Vector3, width: float) -> void:
 	var across := (end - start).normalized().cross(Vector3.UP) * width * 0.5
@@ -1054,14 +1041,20 @@ func _shoot(piece: Checker, direction: Vector3, strength: float, offset := Vecto
 	if piece.is_intangible():
 		phasing_piece = piece
 		ghost_previous_position = Checker.to_plane(piece.global_position)
-	piece.incoming_velocity = direction * strength * SHOT_IMPULSE * piece.shot_multiplier() / piece.mass
-	var lever := offset.slide(direction).limit_length(piece.radius) * 0.30
+	piece.incoming_velocity = _shot_velocity(piece, direction, strength)
+	var lever := _shot_lever(piece, direction, offset)
 	_push(piece, piece.incoming_velocity, lever)
 	_apply_zone_speed(piece)
 	piece.incoming_velocity = piece.linear_velocity
 	checker_strike_sound.play()
 	var intensity := clampf(piece.incoming_velocity.length() / 6.0, 0.12, 1.0)
 	piece.stretch_on_impact(direction, intensity)
+
+func _shot_velocity(piece: Checker, direction: Vector3, strength: float) -> Vector3:
+	return direction * strength * SHOT_IMPULSE * piece.shot_multiplier() / piece.mass
+
+func _shot_lever(piece: Checker, direction: Vector3, offset: Vector3) -> Vector3:
+	return offset.slide(direction).limit_length(piece.radius) * 0.30
 
 func _begin_shot_resolution() -> void:
 	scored_hits.clear()
@@ -1132,7 +1125,7 @@ func _touch(a: Checker, b: Checker, normal: Vector3) -> void:
 	var closing_speed := a_speed + b_speed
 	var a_struck := a_speed >= b_speed
 	var contact_point := a.position.lerp(b.position, a.radius / (a.radius + b.radius))
-	if closing_speed > 0.32:
+	if closing_speed > Checker.IMPACT_SPEED:
 		var target := b if a_struck else a
 		if a.side != b.side:
 			target = a if a.side != turn else b
@@ -1141,9 +1134,9 @@ func _touch(a: Checker, b: Checker, normal: Vector3) -> void:
 		checker_hit_sound.play()
 		var intensity := clampf(closing_speed / 4.7, 0.08, 1.0)
 		action_camera.hit(board_pivot.to_global(contact_point), lilith.global_position if turn == 0 else Vector3.INF)
-		var icon := a.icon if a_struck else b.icon
+		var icon := a.ability if a_struck else b.ability
 		if not strike_effects.element_planes.has(icon):
-			icon = b.icon if a_struck else a.icon
+			icon = b.ability if a_struck else a.ability
 		strike_effects.impact(contact_point, board_pivot.global_basis.inverse() * normal, intensity, icon)
 		a.stretch_on_impact(normal, intensity * (0.72 if a_struck else 1.0))
 		b.stretch_on_impact(normal, intensity * (1.0 if a_struck else 0.72))
@@ -1151,7 +1144,7 @@ func _touch(a: Checker, b: Checker, normal: Vector3) -> void:
 	_trigger_contact(b, a)
 
 func _trigger_contact(piece: Checker, other: Checker) -> void:
-	match piece.icon:
+	match piece.ability:
 		Checker.Icon.EXPLOSIVE:
 			if piece.fuse < 0.0 and not piece.exploded:
 				piece.start_fuse()
@@ -1273,9 +1266,7 @@ func _explode(bomb: Checker) -> void:
 		if piece == bomb or piece.falling or piece.is_intangible():
 			continue
 		var offset := _on_board(piece.global_position) - center
-		var strength := 5.2 * bomb.zone_power * (1.0 - offset.length() / (1.12 * bomb.zone_power))
-		if strength > 0.0:
-			_push(piece, offset.normalized() * strength)
+		_push(piece, Checker.blast_velocity(offset, bomb.zone_power))
 
 func _lightning_hop(chain: Dictionary) -> bool:
 	var target: Checker = chain.next
@@ -1377,7 +1368,9 @@ func _bounce_on_rail(piece: Checker, previous: Vector3) -> void:
 	var point := previous + direction * contact.distance - normal * 0.006
 	point.y = piece.position.y
 	piece.place_on_board(point, piece.rotation.y)
-	if speed <= MIN_RAIL_BOUNCE_SPEED:
+	PhysicsServer2D.body_set_state(piece.planar_body.get_rid(), PhysicsServer2D.BODY_STATE_TRANSFORM,
+		piece.planar_body.global_transform)
+	if speed <= Rails.MIN_BOUNCE_SPEED:
 		return
 	var boost := not piece.rail_boost_used
 	var outgoing := Rails.reflected_velocity(velocity, normal, boost)
@@ -1397,7 +1390,7 @@ func _resolve_board_edge(piece: Checker) -> void:
 		if _is_outside_board(piece.position, -FLOAT_RANGE * piece.zone_power):
 			_contain_piece(piece, -FLOAT_RANGE * piece.zone_power)
 		return
-	if piece.icon == Checker.Icon.FLOATING and not piece.float_used:
+	if piece.ability == Checker.Icon.FLOATING and not piece.float_used:
 		piece.float_used = true
 		piece.hovering = true
 		piece.hover_started_turn = run.completed_turns
@@ -1429,7 +1422,7 @@ func _start_zone_turn() -> void:
 	for piece in pieces:
 		if piece.falling:
 			continue
-		var occupied := zones.at(piece.position)
+		var occupied := null if piece.ignores_puddles() else zones.at(piece.position)
 		piece.zone_hits = 0
 		piece.zone_speed_pending = false
 		piece.set_zone_power(BoardZones.POWER_MULTIPLIER
@@ -1447,6 +1440,8 @@ func _start_zone_turn() -> void:
 
 
 func _visit_board_zones(piece: Checker, previous: Vector3) -> bool:
+	if piece.ignores_puddles():
+		return false
 	var visited := piece.zone_hits
 	var zone := zones.first_entry(previous, piece.position, visited)
 	while zone:
@@ -1619,7 +1614,7 @@ func _physics_process(delta: float) -> void:
 			p.incoming_velocity = p.linear_velocity
 			moving = moving or p.is_in_motion()
 	if (phasing_piece != null and not phasing_piece.teleport_dropping
-			and phasing_piece.linear_velocity.length_squared() <= 0.0025):
+			and phasing_piece.linear_velocity.length_squared() <= Checker.REST_SPEED_SQUARED):
 		_materialize_ghost()
 		_reset_stillness()
 		return
@@ -1734,6 +1729,9 @@ func _finish_shot() -> void:
 
 func _begin_turn() -> void:
 	match_hud.show()
+	for piece in pieces:
+		if not piece.falling:
+			piece.roll_lucky_ability(rng)
 	_start_zone_turn()
 	if turn == 1:
 		_bot_shoot()
