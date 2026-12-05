@@ -37,7 +37,7 @@ class Slide:
 
 
 func choose(beaver: Beaver, board: Node3D, rails: Rails, zones: Zones, pieces: Array[Checker],
-		impulse: float, difficulty: Difficulty, completed_turns: int, rng: RandomNumberGenerator) -> Shot:
+		impulse: float, difficulty: Difficulty, completed_turns: int, rng: RandomNumberGenerator, elite := false) -> Shot:
 	var active: Array[Checker] = []
 	var rivals: Array[Checker] = []
 	var obstacles: Dictionary[Checker, Vector3] = {}
@@ -58,8 +58,9 @@ func choose(beaver: Beaver, board: Node3D, rails: Rails, zones: Zones, pieces: A
 	var training := difficulty == Difficulty.TRAINING
 	var aims := [0.0] if training else AIM_OFFSETS
 	var powers := TRAINING_POWER_STEPS if training else POWER_STEPS
-	var max_strength: float = STRENGTH_LIMIT[difficulty]
+	var max_strength := _strength_limit(difficulty, elite)
 	var bank_directions: int = BANK_DIRECTIONS[difficulty]
+	var strength_cost := 0.02 if elite else 0.045
 	for piece in active:
 		if piece.side == 0:
 			continue
@@ -98,7 +99,7 @@ func choose(beaver: Beaver, board: Node3D, rails: Rails, zones: Zones, pieces: A
 				var speed := strength * impulse * piece.shot_multiplier() / piece.mass
 				var result := _slide(piece, origin, direction * speed, rails, zones, obstacles)
 				var score := _score_shot(piece, result, rails, zones, obstacles, completed_turns, not training)
-				score -= 0.048 * setup.cost + 0.045 * strength
+				score -= 0.048 * setup.cost + strength_cost * strength
 				if score > best.score:
 					best.score = score
 					best.piece = piece
@@ -107,23 +108,32 @@ func choose(beaver: Beaver, board: Node3D, rails: Rails, zones: Zones, pieces: A
 					best.strength = strength
 	if best.piece == null:
 		return null
-	_apply_inaccuracy(best, beaver, difficulty, rng)
+	_apply_inaccuracy(best, beaver, difficulty, rng, elite)
 	return best
 
 
-func _apply_inaccuracy(shot: Shot, beaver: Beaver, difficulty: Difficulty, rng: RandomNumberGenerator) -> void:
+func _strength_limit(difficulty: Difficulty, elite: bool) -> float:
+	return STRENGTH_LIMIT[difficulty] * (1.07 if elite else 1.0)
+
+
+func _apply_inaccuracy(shot: Shot, beaver: Beaver, difficulty: Difficulty, rng: RandomNumberGenerator,
+		elite: bool) -> void:
 	# Perturb the chosen shot so the evaluation cannot compensate for an aiming mistake.
-	var angle := deg_to_rad(AIM_ERROR_DEGREES[difficulty]) * rng.randf_range(-1.0, 1.0)
+	var angle_error: float = AIM_ERROR_DEGREES[difficulty]
+	var power_error: float = POWER_ERROR[difficulty]
+	var angle := angle_error * rng.randf_range(-1.0, 1.0)
+	if elite and rng.randf() < 0.18:
+		angle += rng.randf_range(5.5, 10.0) * (-1.0 if angle < 0.0 else 1.0)
+		power_error = 0.14
 	for fraction: float in [1.0, 0.5]:
-		var direction := shot.direction.rotated(Vector3.UP, angle * fraction)
+		var direction := shot.direction.rotated(Vector3.UP, deg_to_rad(angle * fraction))
 		var setup := beaver.shot_setup(shot.piece.global_position, direction, shot.piece.size_scale)
 		if setup != null:
 			shot.direction = direction
 			shot.setup = setup
 			break
-	var power_error: float = POWER_ERROR[difficulty]
 	shot.strength *= 1.0 + rng.randf_range(-power_error, power_error)
-	shot.strength = minf(shot.strength, STRENGTH_LIMIT[difficulty])
+	shot.strength = minf(shot.strength, _strength_limit(difficulty, elite))
 
 
 func _slide(piece: Checker, origin: Vector3, initial_velocity: Vector3, rails: Rails, zones: Zones,

@@ -10,14 +10,17 @@ const HEIGHT := 32.0
 const MARGIN := 12.0
 const FONT_SIZE := 16
 const RESULT_HEIGHT := 22.0
+const ELITE_COLOR := Color("ff877b")
 
 var readability_scale := 1.0
 var _font: Font
 var _fill := Vector2.ZERO
 var _fill_tween: Tween
-var _stage := 1
-var _wins := 0
+var _opponent_label := ""
+var _elite := false
+var _round_results: Array[Run.RoundResult] = []
 var _result := ""
+var _opponent_upgrade := ""
 
 
 func _ready() -> void:
@@ -34,10 +37,13 @@ func _update_scale() -> void:
 	queue_redraw()
 
 
-func reset_round(stage: int, wins: int) -> void:
-	_stage = stage
-	_wins = wins
+func reset_round(opponent_index: int, elite: bool, results: Array[Run.RoundResult]) -> void:
+	_elite = elite
+	var opponent_name := "Усиленный бобёр" if elite else "Бобёр"
+	_opponent_label = "%s %d/%d" % [opponent_name, opponent_index + 1, Run.OPPONENTS_PER_CIRCUIT]
+	_round_results = results.duplicate()
 	_result = ""
+	_opponent_upgrade = ""
 	if _fill_tween != null:
 		_fill_tween.kill()
 	_set_fill(Vector2.ZERO)
@@ -51,8 +57,8 @@ func show_scores(scores: Vector2i, cap: int) -> void:
 	_fill_tween.tween_method(_set_fill, _fill, Vector2(scores) / cap, 0.36)
 
 
-func show_result(result: Run.RoundResult, wins: int) -> void:
-	_wins = wins
+func show_result(result: Run.RoundResult, results: Array[Run.RoundResult]) -> void:
+	_round_results = results.duplicate()
 	match result:
 		Run.RoundResult.PLAYER: _result = "Раунд за тобой"
 		Run.RoundResult.BEAVER: _result = "Раунд за бобром"
@@ -60,8 +66,14 @@ func show_result(result: Run.RoundResult, wins: int) -> void:
 	queue_redraw()
 
 
+func show_opponent_upgrade(ability: Checker.Icon) -> void:
+	_opponent_upgrade = "+ %s" % Checker.ICON_NAMES[ability]
+	queue_redraw()
+
+
 func popup_clearance() -> float:
-	var height := MARGIN + HEIGHT + (RESULT_HEIGHT if not _result.is_empty() else 0.0)
+	var detail_rows := 1 if _result.is_empty() and _opponent_upgrade.is_empty() else 2
+	var height := MARGIN + HEIGHT + RESULT_HEIGHT * detail_rows
 	return position.y + height * readability_scale - MARGIN
 
 
@@ -79,8 +91,9 @@ func _draw() -> void:
 	var font_size := roundi(FONT_SIZE * readability_scale)
 	var center := width * 0.5
 	draw_set_transform(offset, 0.0, Vector2.ONE * readability_scale)
-	for i in Run.ROUNDS_PER_MATCH:
-		_round_marker(Vector2(center + (i - (Run.ROUNDS_PER_MATCH - 1) * 0.5) * 16.0, 12.0), i)
+	for i in Run.SUBROUNDS_PER_OPPONENT:
+		var marker_x := center + (i - (Run.SUBROUNDS_PER_OPPONENT - 1) * 0.5) * 16.0
+		_round_marker(Vector2(marker_x, 12.0), i)
 
 	const BAR_Y := 24.0
 	const BAR_HEIGHT := 5.0
@@ -91,8 +104,13 @@ func _draw() -> void:
 	draw_set_transform(offset)
 	_caption("Ты", Vector2(0, 17), font_size, PLAYER_COLOR)
 	_caption("Бобёр", Vector2(width, 17), font_size, BEAVER_COLOR, HORIZONTAL_ALIGNMENT_RIGHT)
+	_caption(_opponent_label, Vector2(center, HEIGHT + 17), font_size, ELITE_COLOR if _elite else WARM_WHITE,
+		HORIZONTAL_ALIGNMENT_CENTER)
 	if not _result.is_empty():
-		_caption(_result, Vector2(center, HEIGHT + 17), font_size, WARM_WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+		_caption(_result, Vector2(center, HEIGHT + RESULT_HEIGHT + 17), font_size, WARM_WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+	elif not _opponent_upgrade.is_empty():
+		_caption(_opponent_upgrade, Vector2(center, HEIGHT + RESULT_HEIGHT + 17), font_size, BEAVER_COLOR,
+			HORIZONTAL_ALIGNMENT_CENTER)
 
 
 func _caption(value: String, baseline: Vector2, font_size: int, color: Color,
@@ -110,10 +128,10 @@ func _caption(value: String, baseline: Vector2, font_size: int, color: Color,
 func _round_marker(center: Vector2, index: int) -> void:
 	var color := TRACK_COLOR
 	var radius := 2.5
-	if index < _wins:
-		color = PLAYER_COLOR
+	if index < _round_results.size():
+		color = PLAYER_COLOR if _round_results[index] == Run.RoundResult.PLAYER else BEAVER_COLOR
 		radius = 4.0
-	elif index + 1 == _stage:
+	elif index == _round_results.size() and _result.is_empty():
 		color = WARM_WHITE
 		radius = 4.0
 	draw_colored_polygon(PackedVector2Array([center + Vector2(0, -radius), center + Vector2(radius, 0),

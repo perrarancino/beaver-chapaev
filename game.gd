@@ -9,6 +9,7 @@ const Profile := preload("res://checker_profile.gd")
 const Presentation := preload("res://checker_presentation.gd")
 const Props := preload("res://checker_props.gd")
 const BEAVER_SCENE := preload("res://beaver_opponent.tscn")
+const BURNING_WINDOW_SHADER := preload("res://assets/izba/burning_window.gdshader")
 const Rails := preload("res://edge_rails.gd")
 const BoardZones := preload("res://board_zones.gd")
 const Fairy := preload("res://assets/lilith/lilith.gd")
@@ -48,6 +49,7 @@ const OPPONENTS := [Beaver.Opponent.ORIGINAL, Beaver.Opponent.BLUE, Beaver.Oppon
 const OPPONENT_DIFFICULTIES := [
 	ShotPlanner.Difficulty.TRAINING, ShotPlanner.Difficulty.STANDARD, ShotPlanner.Difficulty.EXPERT,
 ]
+const ELITE_ROOM_COLORS := [Color("ff5750"), Color("ff363a"), Color("ff5140"), Color("ed4b66")]
 const BOARD_CAMERA_POSITION := Vector3(0.0, 4.35, 4.45)
 const FLOAT_HEIGHT := 0.27
 const FLOAT_RANGE := Checker.FLOAT_RANGE
@@ -105,6 +107,10 @@ var pending_reward: Dictionary
 var reward_choices: Array[Dictionary] = []
 var reward_note := ""
 var reward_advances := false
+var debug_stage_requested := 0
+var debug_run := false
+var normal_room_colors: Array[Color] = []
+var burning_window_material := ShaderMaterial.new()
 
 
 var match_hud := MatchHud.new()
@@ -152,9 +158,18 @@ var music_failures := 0
 @onready var beaver_voice = $Beaver/Voice
 @onready var aim_arrow: MeshInstance3D = $AimArrow
 @onready var aim_material := aim_arrow.material_override as ShaderMaterial
+@onready var room_lights: Array[Light3D] = [$KeyLight, $BeaverFill, $Izba/PendantLight, $Izba/WindowLight]
+@onready var elite_fire: Node3D = $Izba/EliteFire
+@onready var lodge_window: MeshInstance3D = $Izba/WinterLodge/Izba/WinterWindow/SnowyPines
+@onready var normal_window_override := lodge_window.material_override
 
 func _ready() -> void:
 	rng.randomize()
+	for light in room_lights:
+		normal_room_colors.append(light.light_color)
+	var window_source := lodge_window.get_active_material(0) as BaseMaterial3D
+	burning_window_material.shader = BURNING_WINDOW_SHADER
+	burning_window_material.set_shader_parameter("landscape", window_source.emission_texture)
 	_start_lamp_flicker()
 	background_music.volume_db = linear_to_db(0.2)
 	background_music.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
@@ -478,6 +493,7 @@ func _clear_score_popups() -> void:
 
 func _show_menu(notice: String) -> void:
 	phase = "menu"
+	_set_elite_atmosphere(false)
 	cursor_camera_offset = Vector2.ZERO
 	camera.transform = hearth_camera_transform
 	camera.fov = hearth_fov
@@ -486,14 +502,15 @@ func _show_menu(notice: String) -> void:
 	presentation.show_menu(notice)
 
 
-func _start_run() -> void:
+func _start_run(debug_stage := 0) -> void:
 	if phase != "menu":
 		return
 	phase = "transition"
+	debug_run = debug_stage != 0
 	_start_background_music()
 	presentation.leave_menu()
-	if not opening_round_prepared:
-		_prepare_opening_round()
+	if debug_run or not opening_round_prepared:
+		_prepare_opening_round(maxi(1, debug_stage))
 	opening_round_prepared = false
 	beaver.show()
 	lilith.depart_hearth(1.06)
@@ -505,24 +522,30 @@ func _start_run() -> void:
 	_begin_round_play()
 
 
-func _prepare_opening_round() -> void:
+func _prepare_opening_round(first_stage := 1) -> void:
 	var formation := PackedVector3Array()
 	for point: Vector2 in FORMATION:
 		formation.append(Vector3(point.x, PIECE_Y, point.y))
-	run.start(formation)
+	run.start(formation, first_stage)
+	pending_reward = {}
+	reward_choices.clear()
+	reward_advances = false
 	board_pivot.rotation.y = 0.0
-	_switch_opponent(1)
-	_prepare_round(1)
+	_switch_opponent()
+	_prepare_round()
 	camera_view = OPENING_VIEW
 	camera_view_target = OPENING_VIEW
 
 
-func _switch_opponent(stage: int) -> void:
-	var opponent: Beaver.Opponent = OPPONENTS[stage - 1]
-	if beaver.opponent == opponent:
+func _switch_opponent() -> void:
+	var opponent: Beaver.Opponent = OPPONENTS[run.opponent_index()]
+	var elite := run.is_elite()
+	_set_elite_atmosphere(elite)
+	if beaver.opponent == opponent and beaver.enraged == elite:
 		return
 	var next := BEAVER_SCENE.instantiate() as Beaver
 	next.opponent = opponent
+	next.enraged = elite
 	remove_child(beaver)
 	beaver.queue_free()
 	add_child(next)
@@ -530,6 +553,13 @@ func _switch_opponent(stage: int) -> void:
 	beaver_voice = next.get_node("Voice")
 	action_camera.fall_occluder = next
 
+
+
+func _set_elite_atmosphere(elite: bool) -> void:
+	for i in room_lights.size():
+		room_lights[i].light_color = ELITE_ROOM_COLORS[i] if elite else normal_room_colors[i]
+	elite_fire.visible = elite
+	lodge_window.material_override = burning_window_material if elite else normal_window_override
 
 
 func _exit_tree() -> void:
@@ -593,21 +623,21 @@ func _clear_board() -> void:
 	pieces.clear()
 
 
-func _prepare_round(stage: int) -> void:
+func _prepare_round() -> void:
 	_clear_round()
-	run.begin_round(stage)
-	match_hud.reset_round(stage, run.victories())
+	run.begin_round()
+	match_hud.reset_round(run.opponent_index(), run.is_elite(), run.round_results)
 	rails.set_slots(run.rail_slots)
 	for puddle in run.puddles:
 		zones.add_field(puddle.effect, puddle.position, puddle.angle)
 	turn = 0
-	_rack_pieces(stage)
+	_rack_pieces()
 
 
-func _rack_pieces(stage: int) -> void:
+func _rack_pieces() -> void:
 	for slot in run.positions.size():
 		_make_piece(0, run.roster[slot], run.positions[slot], slot)
-	var enemies := run.enemies(stage, FORMATION.size())
+	var enemies := run.enemies(FORMATION.size())
 	for slot in FORMATION.size():
 		var point: Vector2 = FORMATION[slot]
 		_make_piece(1, enemies[slot], Vector3(point.x, PIECE_Y, -point.y), slot)
@@ -627,6 +657,12 @@ func _make_piece(side: int, icon: Checker.Icon, pos: Vector3, slot: int) -> Chec
 	return body
 
 func _input(event: InputEvent) -> void:
+	if OS.is_debug_build() and event is InputEventKey and event.pressed and not event.echo:
+		var stage := _debug_stage_from_key(event)
+		if stage != 0 and (phase != "menu" or presentation.mode == "menu"):
+			debug_stage_requested = stage
+			get_viewport().set_input_as_handled()
+			return
 	if phase == "loading":
 		get_viewport().set_input_as_handled()
 		return
@@ -684,6 +720,18 @@ func _input(event: InputEvent) -> void:
 		else:
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
 		get_viewport().set_input_as_handled()
+
+
+func _debug_stage_from_key(event: InputEventKey) -> int:
+	if event.shift_pressed or event.ctrl_pressed or event.alt_pressed or event.meta_pressed:
+		return 0
+	var key := event.physical_keycode if event.physical_keycode != KEY_NONE else event.keycode
+	if key >= KEY_1 and key <= KEY_6:
+		return key - KEY_0
+	if key >= KEY_KP_1 and key <= KEY_KP_6:
+		return key - KEY_KP_0
+	return 0
+
 
 func _is_player_turn() -> bool:
 	return phase == "aim" and turn == 0
@@ -1315,6 +1363,11 @@ func _find_lightning_target(origin: Vector3, source_side: int, seen: Array) -> C
 	return available[rng.randi_range(0, mini(available.size(), 4) - 1)]
 
 func _process(delta: float) -> void:
+	if debug_stage_requested != 0 and _can_jump_to_debug_stage():
+		var stage := debug_stage_requested
+		debug_stage_requested = 0
+		_jump_to_debug_stage(stage)
+		return
 	_update_camera(delta)
 	if phase != "menu" and phase != "loading":
 		_update_lilith()
@@ -1735,7 +1788,7 @@ func _finish_shot() -> void:
 	turn = 1 - turn
 	if sides_on_board != 3:
 		_clear_board()
-		_rack_pieces(run.stage)
+		_rack_pieces()
 	_begin_turn()
 
 
@@ -1773,26 +1826,32 @@ func _begin_turn() -> void:
 
 func _resolve_round(result: Run.RoundResult) -> void:
 	run.finish_round(result)
-	match_hud.show_result(result, run.victories())
+	match_hud.show_result(result, run.round_results)
 	await get_tree().create_timer(0.68).timeout
-	if result == Run.RoundResult.DRAW:
-		await _advance_with_blink(false)
-		return
 
-	reward_advances = result == Run.RoundResult.PLAYER
+	reward_advances = run.victories() >= Run.WINS_PER_OPPONENT
 	if reward_advances:
-		var earned := profile.reward_for_win(run.stage)
-		reward_note = "+%d монет" % earned
-		if run.stage == Run.ROUNDS_PER_MATCH:
-			await _return_to_menu("Победа! " + reward_note)
+		reward_note = "Бобёр побеждён"
+		if not debug_run:
+			var earned := profile.reward_for_win(run.opponent_index(), run.is_elite())
+			reward_note = "+%d монет" % earned
+		if run.is_final_opponent():
+			var notice := "Отладочная серия завершена" if debug_run else "Все бобры побеждены! " + reward_note
+			await _return_to_menu(notice)
 			return
+		if run.stage == Run.OPPONENTS_PER_CIRCUIT:
+			reward_note += " · Впереди усиленные бобры"
+	elif run.defeats() >= Run.WINS_PER_OPPONENT:
+		await _return_to_menu("Бобёр выиграл серию")
+		return
 	else:
-		if run.defeats() >= Run.MAX_DEFEATS:
-			await _return_to_menu("Бобёр выиграл матч")
-			return
-		reward_note = "Реванш"
+		match result:
+			Run.RoundResult.PLAYER: reward_note = "Раунд за тобой"
+			Run.RoundResult.BEAVER: reward_note = "Раунд за бобром"
+			Run.RoundResult.DRAW: reward_note = "Ничья"
 
-	reward_choices = run.offer(profile.abilities(), profile.potions(), rng)
+	var rail_available := run.rail_slots.size() < PURCHASED_RAIL_SLOTS.size()
+	reward_choices = run.offer(profile.abilities(), profile.potions(), rail_available, rng)
 	_show_rewards()
 
 
@@ -1814,7 +1873,7 @@ func _choose_reward(index: int) -> void:
 		await presentation.hide_rewards()
 		await _advance_with_blink(reward_advances)
 		return
-	_prepare_round(run.stage + int(reward_advances))
+	_prepare_round()
 	camera_view_target = 0.89
 	await presentation.hide_rewards()
 	phase = "placement"
@@ -1938,14 +1997,44 @@ func _cancel_placement() -> void:
 	_show_rewards()
 
 
+func _can_jump_to_debug_stage() -> bool:
+	return (phase in ["aim", "placement"]
+		or (phase == "menu" and presentation.mode == "menu")
+		or (phase == "reward" and presentation.rewards_are_ready()))
+
+
+func _jump_to_debug_stage(stage: int) -> void:
+	if phase == "menu":
+		await _start_run(stage)
+		return
+	var previous_phase := phase
+	phase = "transition"
+	_end_player_drag()
+	if previous_phase == "reward":
+		await presentation.hide_rewards()
+	elif previous_phase == "placement":
+		_leave_placement()
+	await _blink(true)
+	debug_run = true
+	_prepare_opening_round(stage)
+	beaver.show()
+	cursor_camera_offset = Vector2.ZERO
+	camera.transform = _table_camera_transform()
+	camera.fov = TABLE_FOV
+	await _blink(false)
+	_begin_round_play()
+
+
 func _advance_with_blink(next_opponent: bool) -> void:
 	phase = "transition"
 	await _blink(true)
 	if next_opponent:
-		run.stage += 1
-		_switch_opponent(run.stage)
+		run.advance_opponent()
+		_switch_opponent()
+	var opponent_upgrade := run.upgrade_opponent(FORMATION.size(), profile.abilities(), rng)
 	run.round_number += 1
-	_prepare_round(run.stage)
+	_prepare_round()
+	match_hud.show_opponent_upgrade(opponent_upgrade)
 	camera_view = OPENING_VIEW
 	camera_view_target = OPENING_VIEW
 	cursor_camera_offset = Vector2.ZERO
@@ -1976,9 +2065,10 @@ func _blink(closing: bool) -> void:
 func _bot_shoot() -> void:
 	phase = "windup"
 	await beaver.wait_for_stance()
-	var difficulty: ShotPlanner.Difficulty = OPPONENT_DIFFICULTIES[run.stage - 1]
+	var elite := run.is_elite()
+	var difficulty: ShotPlanner.Difficulty = ShotPlanner.Difficulty.EXPERT if elite else OPPONENT_DIFFICULTIES[run.opponent_index()]
 	var shot := await shot_planner.choose(beaver, board_pivot, rails, zones, pieces,
-		SHOT_IMPULSE, difficulty, run.completed_turns, rng)
+		SHOT_IMPULSE, difficulty, run.completed_turns, rng, elite)
 	if shot == null:
 		_begin_shot_resolution()
 		return

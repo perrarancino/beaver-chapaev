@@ -3,6 +3,7 @@ shader_type spatial;
 uniform vec3 gaze = vec3(0.0, 0.0, 1.0);
 uniform float blink : hint_range(0.0, 1.0) = 0.0;
 uniform vec4 iris_color : source_color = vec4(0.41, 0.20, 0.10, 1.0);
+uniform bool enraged = false;
 uniform sampler2D fur_texture : source_color, filter_linear_mipmap, repeat_disable;
 uniform vec2 fur_center;
 uniform vec2 fur_axis;
@@ -10,7 +11,7 @@ uniform vec2 fur_axis;
 varying vec3 eye_normal;
 
 void vertex() {
-	eye_normal = NORMAL;
+	eye_normal = CUSTOM0.xyz;
 }
 
 void fragment() {
@@ -32,6 +33,12 @@ void fragment() {
 	// A small painted catchlight keeps the original eye style under dim lighting.
 	float catchlight = 1.0 - smoothstep(0.075, 0.108, length(iris_point - vec2(-0.15, 0.17)));
 	eye = mix(eye, vec3(1.0, 0.96, 0.89), catchlight * iris * 0.94);
+	if (enraged) {
+		vec3 red_iris = mix(vec3(1.0, 0.10, 0.035), vec3(0.50, 0.008, 0.007), rim);
+		red_iris = mix(red_iris, vec3(0.13, 0.006, 0.004), pupil);
+		eye = mix(eye, red_iris, iris);
+		eye = mix(eye, vec3(1.0, 0.63, 0.40), catchlight * iris * 0.85);
+	}
 
 	float edge = mix(1.08, -0.36, blink) - 0.32 * surface.x * surface.x;
 	float lid = smoothstep(edge - 0.035, edge + 0.035, surface.y);
@@ -43,6 +50,9 @@ void fragment() {
 	vec2 lid_uv = fur_center + (fur_axis * surface.x * 17.0 + fur_up * surface.y * 12.0) / 2048.0;
 	vec3 eyelid = texture(fur_texture, lid_uv).rgb;
 	ALBEDO = mix(eye, eyelid, lid) * (1.0 - 0.43 * seam);
+	if (enraged) {
+		EMISSION = vec3(1.0, 0.025, 0.008) * iris * (0.50 - 0.36 * pupil) * (1.0 - lid);
+	}
 	ROUGHNESS = mix(0.27, 0.88, lid);
 	SPECULAR = mix(0.42, 0.16, lid);
 }

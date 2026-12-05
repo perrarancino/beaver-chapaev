@@ -3,6 +3,8 @@ extends Node3D
 signal play_requested
 signal reward_selected(index: int)
 
+enum MenuItem { ROGUELIKE, FRIENDS, CHECKERS, SETTINGS }
+
 const Run := preload("res://checker_run.gd")
 const Props := preload("res://checker_props.gd")
 const Profile := preload("res://checker_profile.gd")
@@ -21,6 +23,7 @@ const REWARD_DEPTH := 2.15
 const SHADE_DEPTH := 2.62
 const MENU_DEPTH := 0.95
 const MENU_SCALE := 0.26
+const ACTIVE_MENU_ITEMS := [MenuItem.ROGUELIKE, MenuItem.CHECKERS, MenuItem.SETTINGS]
 const CATALOG_ITEM_SIZE := Vector2(104, 103)
 const CATALOG_ITEM_GAP := 12
 const CATALOG_SECTION_GAP := 30
@@ -91,17 +94,21 @@ func show_menu(notice := "") -> void:
 	_notice = notice
 	mode = "menu"
 	_group.position.z = -MENU_DEPTH
-	var names := ["Играть", "Шашки", "Настройки"]
+	var names := ["Рогалик", "With Friends", "Шашки", "Настройки"]
+	var rows := [0.59, 0.10, -0.52, -1.00]
 	for i in names.size():
 		var item := Node3D.new()
-		item.position = Vector3(0, 0.19 - i * 0.48, 0)
+		item.position = Vector3(0, rows[i], 0)
 		_group.add_child(item)
 		item.rotation = Vector3(-0.075, 0.15 + i * 0.021, (i - 1) * 0.018)
 		var engraving := _engraving_mask(item, names[i])
 		var wood := Props.plaque(item, PLAQUE_SIZE, engraving, float(i) * 5.3)
+		if i == MenuItem.FRIENDS:
+			wood.set_shader_parameter("brightness", 0.72)
 		_items.append({"node": item, "wood": wood, "highlight": 0.0, "rest": item.rotation})
+	_sign(_group, "Скоро", Vector3(0, -0.21, 0), 0.0026, GOLD)
 	if not notice.is_empty():
-		_sign(_group, notice, Vector3(0, -1.08, 0), 0.0047, GOLD)
+		_sign(_group, notice, Vector3(-0.2, -1.32, 0), 0.0034, GOLD)
 	Props.overlay_layers(_group)
 	_layout()
 	_menu_firelight.show()
@@ -181,6 +188,10 @@ func show_rewards(rewards: Array[Dictionary], note: String) -> void:
 	entrance.tween_method(_lift_rewards, 0.0, 1.0, 0.36)
 	await entrance.finished
 	_accepting = true
+
+
+func rewards_are_ready() -> bool:
+	return mode == "rewards" and _accepting
 
 
 func hide_rewards() -> void:
@@ -355,7 +366,7 @@ func _item_at(cursor: Vector2) -> int:
 
 
 func _plaque_at(origin: Vector3, direction: Vector3) -> int:
-	for i in _items.size():
+	for i in ACTIVE_MENU_ITEMS:
 		var node: Node3D = _items[i].node
 		var local_origin := node.to_local(origin)
 		var local_direction := node.to_local(origin + direction) - local_origin
@@ -365,7 +376,7 @@ func _plaque_at(origin: Vector3, direction: Vector3) -> int:
 	var rest_hit: Variant = Plane(_group.global_basis.z.normalized(), _group.global_position).intersects_ray(origin, direction)
 	if rest_hit != null:
 		var point := _group.to_local(rest_hit)
-		for i in _items.size():
+		for i in ACTIVE_MENU_ITEMS:
 			var node: Node3D = _items[i].node
 			if absf(point.x) <= PLAQUE_SIZE.x * 0.5 and absf(point.y - node.position.y) <= PLAQUE_SIZE.y * 0.5:
 				return i
@@ -388,7 +399,10 @@ func handle_input(event: InputEvent) -> bool:
 	elif event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode in [KEY_LEFT, KEY_UP, KEY_RIGHT, KEY_DOWN, KEY_TAB]:
 			var direction := -1 if event.keycode in [KEY_LEFT, KEY_UP] or event.shift_pressed else 1
-			_focus = posmod((_items.size() if direction < 0 and _focus < 0 else _focus) + direction, _items.size())
+			var selectable := ACTIVE_MENU_ITEMS if mode == "menu" else range(_items.size())
+			var current := selectable.find(_focus)
+			var next := posmod((0 if direction < 0 and current < 0 else current) + direction, selectable.size())
+			_focus = selectable[next]
 			return true
 		if event.keycode in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE]:
 			_activate(maxi(_focus, 0))
@@ -402,9 +416,9 @@ func _activate(index: int) -> void:
 		reward_selected.emit(index)
 	else:
 		match index:
-			0: play_requested.emit()
-			1: _open_shop()
-			2: _open_settings()
+			MenuItem.ROGUELIKE: play_requested.emit()
+			MenuItem.CHECKERS: _open_shop()
+			MenuItem.SETTINGS: _open_settings()
 
 
 func _show_page(shade: Color) -> void:

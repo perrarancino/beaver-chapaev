@@ -58,8 +58,8 @@ func save_progress() -> Error:
 	return config.save(save_path)
 
 
-func reward_for_win(stage: int) -> int:
-	var earned: int = WIN_COINS[stage - 1]
+func reward_for_win(opponent_index: int, elite: bool) -> int:
+	var earned: int = WIN_COINS[opponent_index] * (2 if elite else 1)
 	coins += earned
 	var result := save_progress()
 	if result != OK:

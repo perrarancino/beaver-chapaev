@@ -4,6 +4,7 @@ signal subtitle_changed(text: String)
 
 # Each clip stores its normalized loudness as digits sampled at 40 Hz.
 const ENVELOPE_FPS := 40.0
+const VOICE_ROOT := "res://assets/beaver/voice/"
 const INTRO_LINE := "Дружок, пизда тебе щас будет, если не выиграешь всех бобров!"
 # Neko-Arc conversion model by Ozzy-Helix:
 # https://huggingface.co/Ozzy-Helix/Neko_Arc_Neko_Aruku.RVCv2
@@ -295,6 +296,7 @@ const VOICES := [
 
 
 var _opponent := 0
+var _enraged := false
 var _line_offsets: Dictionary[int, Dictionary] = {}
 var _reactions: Array[StringName] = []
 var _current_cue: StringName
@@ -308,8 +310,9 @@ func _ready() -> void:
 	finished.connect(_on_finished)
 
 
-func select_opponent(index: int) -> void:
+func select_opponent(index: int, enraged := false) -> void:
 	_opponent = index
+	_enraged = enraged
 
 
 func speak_if_idle(cue: StringName) -> void:
@@ -354,7 +357,12 @@ func _play_line(cue: StringName) -> void:
 func _play_clip(cue: StringName, line: Array, from_position := 0.0) -> void:
 	_current_cue = cue
 	_current_line = line
-	stream = line[1]
+	var clip: AudioStream = line[1]
+	# The processed recordings keep the source timing and also work with Web sample playback.
+	if _enraged:
+		var relative_path := clip.resource_path.trim_prefix(VOICE_ROOT)
+		clip = load(VOICE_ROOT + "arg/" + relative_path) as AudioStream
+	stream = clip
 	play(from_position)
 	subtitle_changed.emit(line[0])
 

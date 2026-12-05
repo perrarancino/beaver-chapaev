@@ -5,6 +5,7 @@ uniform sampler2D engraving : filter_linear, repeat_disable;
 uniform vec2 plaque_size = vec2(1.65, 0.42);
 uniform float grain_seed = 0.0;
 uniform float highlight : hint_range(0.0, 1.0) = 0.0;
+uniform float brightness : hint_range(0.0, 1.0) = 1.0;
 uniform vec3 fire_point = vec3(-0.15, -0.15, -0.62);
 uniform float fire_energy = 0.0;
 
@@ -92,5 +93,5 @@ void fragment() {
 		shade = mix(shade, cavity, cut);
 	}
 
-	ALBEDO = shade;
+	ALBEDO = shade * brightness;
 }
