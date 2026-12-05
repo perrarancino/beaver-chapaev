@@ -13,6 +13,7 @@ const KNOCKOUT_POINTS := 50
 var scores := Vector2i.ZERO
 var round_cap := FIRST_ROUND_CAP
 var stage := 1
+var round_number := 1
 var round_results: Array[RoundResult] = []
 var completed_turns := 0
 var roster: Array[Checker.Icon] = []
@@ -23,6 +24,7 @@ var puddles: Array[Dictionary] = []
 
 func start(formation: PackedVector3Array) -> void:
 	stage = 1
+	round_number = 1
 	round_results.clear()
 	positions = formation.duplicate()
 	roster.resize(positions.size())

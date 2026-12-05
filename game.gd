@@ -109,6 +109,8 @@ var reward_advances := false
 
 var match_hud := MatchHud.new()
 var score_popups := Control.new()
+var round_title: Label
+var round_title_tween: Tween
 var preview: MeshInstance3D
 var preview_mesh := ImmediateMesh.new()
 var preview_material := ShaderMaterial.new()
@@ -312,6 +314,16 @@ func _build_ui() -> void:
 	placement_hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	placement_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	placement_hint.hide()
+	round_title = _label(root, "", 68, Color("ffdb9c"))
+	round_title.name = &"RoundTitle"
+	round_title.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	round_title.anchor_bottom = 0.84
+	round_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	round_title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	round_title.add_theme_color_override("font_outline_color", Color("291209"))
+	round_title.add_theme_constant_override("outline_size", 12)
+	round_title.resized.connect(func() -> void: round_title.pivot_offset = round_title.size * 0.5)
+	round_title.hide()
 	var eyelids := CanvasLayer.new()
 	eyelids.layer = 12
 	add_child(eyelids)
@@ -490,7 +502,7 @@ func _start_run() -> void:
 	flight.tween_property(camera, "transform", _table_camera_transform(), 1.12)
 	flight.parallel().tween_property(camera, "fov", TABLE_FOV, 1.12)
 	await flight.finished
-	_begin_turn()
+	_begin_round_play()
 
 
 func _prepare_opening_round() -> void:
@@ -1727,6 +1739,26 @@ func _finish_shot() -> void:
 	_begin_turn()
 
 
+func _begin_round_play() -> void:
+	if round_title_tween != null:
+		round_title_tween.kill()
+	round_title.text = "Раунд %d" % run.round_number
+	round_title.scale = Vector2(0.75, 0.55)
+	round_title.rotation_degrees = -7.0
+	round_title.modulate.a = 0.0
+	round_title.show()
+	round_title_tween = round_title.create_tween().set_ignore_time_scale(true).set_parallel()
+	round_title_tween.tween_property(round_title, "scale", Vector2.ONE, 0.36).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	round_title_tween.tween_property(round_title, "rotation_degrees", 0.0, 0.30).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	round_title_tween.tween_property(round_title, "modulate:a", 1.0, 0.13)
+	round_title_tween.chain().tween_interval(0.72)
+	round_title_tween.chain().tween_property(round_title, "scale", Vector2(1.16, 0.78), 0.29).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	round_title_tween.tween_property(round_title, "rotation_degrees", 4.0, 0.29)
+	round_title_tween.tween_property(round_title, "modulate:a", 0.0, 0.29).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	round_title_tween.chain().tween_callback(round_title.hide)
+	_begin_turn()
+
+
 func _begin_turn() -> void:
 	match_hud.show()
 	for piece in pieces:
@@ -1912,13 +1944,14 @@ func _advance_with_blink(next_opponent: bool) -> void:
 	if next_opponent:
 		run.stage += 1
 		_switch_opponent(run.stage)
+	run.round_number += 1
 	_prepare_round(run.stage)
 	camera_view = OPENING_VIEW
 	camera_view_target = OPENING_VIEW
 	cursor_camera_offset = Vector2.ZERO
 	camera.transform = _table_camera_transform()
 	await _blink(false)
-	_begin_turn()
+	_begin_round_play()
 
 
 func _return_to_menu(notice: String) -> void:

@@ -79,11 +79,9 @@ const LUCKY_ROLLS: Array[Icon] = [
 	Icon.FLOATING, Icon.LIGHTNING, Icon.STICKY, Icon.RUBBER, Icon.UNSTOPPABLE,
 ]
 const ICON_RADIUS := 0.101
-const ORDINARY_ICON_RADIUS := ICON_RADIUS * 0.70
 const ICON_DEPTH := 0.029
 const ICON_SEAT := 0.047
 const ICON_MODELS := {
-	Icon.NONE: preload("res://assets/checkers/ordinary.fbx"),
 	Icon.FLOATING: preload("res://assets/checkers/floating_emblem.glb"),
 	Icon.LIGHTNING: preload("res://assets/checkers/lightning.fbx"),
 	Icon.STICKY: preload("res://assets/checkers/sticky_emblem.glb"),
@@ -112,10 +110,6 @@ const ICON_TEXTURES := {
 	Icon.SNIPER: [
 		preload("res://assets/checkers/sniper_albedo.webp"),
 		preload("res://assets/checkers/sniper_normal.webp"),
-	],
-	Icon.NONE: [
-		preload("res://assets/checkers/ordinary_albedo.webp"),
-		preload("res://assets/checkers/ordinary_normal.webp"),
 	],
 	Icon.FLOATING: [
 		preload("res://assets/checkers/floating_albedo.webp"),
@@ -244,9 +238,10 @@ func _ready() -> void:
 	elif icon == Icon.FLOATING or icon == Icon.LUCKY:
 		_add_wind()
 		wind_effect.visible = icon == Icon.FLOATING
-	var emblem := _build_emblem(icon)
-	emblem.name = "Emblem"
-	visual.add_child(emblem)
+	if icon != Icon.NONE:
+		var emblem := _build_emblem(icon)
+		emblem.name = "Emblem"
+		visual.add_child(emblem)
 	if is_intangible():
 		_apply_ghost_look()
 	reset_physics_interpolation()
@@ -614,8 +609,7 @@ func _build_emblem(kind: Icon) -> Node3D:
 	var vertices: PackedVector3Array = emblem.mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
 	for vertex in vertices:
 		radius_squared = maxf(radius_squared, Vector2(vertex.x - center.x, vertex.y - center.y).length_squared())
-	var face_radius := ORDINARY_ICON_RADIUS if kind == Icon.NONE else ICON_RADIUS
-	var face_scale := face_radius / sqrt(radius_squared)
+	var face_scale := ICON_RADIUS / sqrt(radius_squared)
 	var depth_scale := face_scale if kind == Icon.EXPLOSIVE else ICON_DEPTH / bounds.size.z
 	# Imported emblems face +Z. Lay them face-up with the underside seated in the insert.
 	var basis := Basis(Vector3.RIGHT, -PI / 2.0).scaled(Vector3(face_scale, depth_scale, face_scale))
