@@ -657,7 +657,7 @@ func _make_piece(side: int, icon: Checker.Icon, pos: Vector3, slot: int) -> Chec
 	return body
 
 func _input(event: InputEvent) -> void:
-	if OS.is_debug_build() and event is InputEventKey and event.pressed and not event.echo:
+	if (OS.is_debug_build() or OS.has_feature("web")) and event is InputEventKey and event.pressed and not event.echo:
 		var stage := _debug_stage_from_key(event)
 		if stage != 0 and (phase != "menu" or presentation.mode == "menu"):
 			debug_stage_requested = stage
