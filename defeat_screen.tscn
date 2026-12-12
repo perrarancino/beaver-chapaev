@@ -1,0 +1,93 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://defeat_screen.gd" id="1_script"]
+[ext_resource type="FontFile" path="res://assets/fonts/FF_troublemarker.otf" id="2_title_font"]
+[ext_resource type="FontFile" path="res://assets/fonts/PT_Serif-Web-Bold.ttf" id="3_body_font"]
+
+[node name="DefeatScreen" type="CanvasLayer"]
+layer = 10
+visible = false
+script = ExtResource("1_script")
+
+[node name="Root" type="Control" parent="."]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 0
+
+[node name="Backdrop" type="ColorRect" parent="Root"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(0.045, 0.022, 0.016, 0.76)
+
+[node name="Center" type="CenterContainer" parent="Root"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+
+[node name="Content" type="VBoxContainer" parent="Root/Center"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 14
+alignment = 1
+
+[node name="Title" type="Label" parent="Root/Center/Content"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.95, 0.48, 0.41, 1)
+theme_override_colors/font_outline_color = Color(0.16, 0.07, 0.04, 1)
+theme_override_constants/outline_size = 16
+theme_override_fonts/font = ExtResource("2_title_font")
+theme_override_font_sizes/font_size = 76
+text = "Поражение"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="Stage" type="Label" parent="Root/Center/Content"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(1, 0.917647, 0.815686, 1)
+theme_override_colors/font_outline_color = Color(0.11, 0.05, 0.03, 1)
+theme_override_constants/outline_size = 8
+theme_override_fonts/font = ExtResource("3_body_font")
+theme_override_font_sizes/font_size = 26
+text = "Уровень 1"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="Summary" type="Label" parent="Root/Center/Content"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.937255, 0.741176, 0.482353, 1)
+theme_override_colors/font_outline_color = Color(0.11, 0.05, 0.03, 1)
+theme_override_constants/outline_size = 6
+theme_override_fonts/font = ExtResource("3_body_font")
+theme_override_font_sizes/font_size = 20
+text = "Победы 0 из 1"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="Hint" type="Label" parent="Root/Center/Content"]
+custom_minimum_size = Vector2(0, 56)
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(1, 0.917647, 0.815686, 1)
+theme_override_colors/font_outline_color = Color(0.11, 0.05, 0.03, 1)
+theme_override_constants/outline_size = 6
+theme_override_fonts/font = ExtResource("3_body_font")
+theme_override_font_sizes/font_size = 19
+text = "Кликни, чтобы вернуться в меню"
+horizontal_alignment = 1
+vertical_alignment = 2

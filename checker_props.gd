@@ -53,6 +53,29 @@ static func fortification(width: float, depth: float, height: float) -> Node3D:
 	return result
 
 
+static func chest() -> Node3D:
+	var result := Node3D.new()
+	var wood := material(Color("7b4926"), 0.62)
+	var dark_wood := material(Color("522e16"), 0.72)
+	var brass := material(Color("d9a25c"), 0.32, 0.62)
+	var gold := material(Color("ffd068"), 0.25, 0.78)
+	gold.emission_enabled = true
+	gold.emission = Color("a97622")
+	gold.emission_energy_multiplier = 0.25
+	# Lower chest body
+	_block(result, Vector3(0.24, 0.10, 0.16), wood, Vector3(0.0, 0.05, 0.0))
+	# Lid base & rounded top
+	_block(result, Vector3(0.25, 0.045, 0.17), dark_wood, Vector3(0.0, 0.122, 0.0))
+	_block(result, Vector3(0.24, 0.032, 0.13), wood, Vector3(0.0, 0.155, 0.0))
+	# Brass side straps
+	for side: float in [-0.082, 0.082]:
+		_block(result, Vector3(0.022, 0.112, 0.168), brass, Vector3(side, 0.056, 0.0))
+		_block(result, Vector3(0.022, 0.068, 0.174), brass, Vector3(side, 0.135, 0.0))
+	# Golden front clasp
+	_block(result, Vector3(0.042, 0.052, 0.020), gold, Vector3(0.0, 0.102, 0.088))
+	return result
+
+
 static func flask(color: Color) -> Node3D:
 	var result := Node3D.new()
 	var liquid := material(color, 0.19, 0.19)

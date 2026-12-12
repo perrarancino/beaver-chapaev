@@ -19,17 +19,23 @@ const KNOCKOUT_FADE := 0.55
 const KNOCKOUT_DISSOLVE := preload("res://assets/FX/checker_knockout_dissolve.gdshader")
 const KNOCKOUT_NOISE := preload("res://assets/FX/board_zone_noise.png")
 const NORMAL_FRICTION := 0.24
-const ICE_FRICTION := 0.070
 const NORMAL_DAMP := 0.10
 const NORMAL_BOUNCE := 0.10
-const RUBBER_BOUNCE := 0.74
-const ARMORED_MASS := 2.5
+const RUBBER_BOUNCE := 0.88
+const RUBBER_FRICTION := 0.18
+const ARMORED_MASS := 2.8
+const ARMORED_FRICTION := 0.56
+const SNIPER_FRICTION := 0.20
+const SNIPER_DAMP := 0.05
+const UNSTOPPABLE_MAX_HITS := 3
 const SURFACE_SHADER := preload("res://assets/FX/checker_surface.gdshader")
 const SURFACE_RIM_SHADER := preload("res://assets/FX/checker_surface_rim.gdshader")
 const TELEPORT_DROP_TIME := 0.36
 const TELEPORT_DROP_HEIGHT := 0.57
 const GHOST_SHADER := preload("res://assets/FX/checker_ghost.gdshader")
 const WIND_SHADER := preload("res://assets/FX/checker_wind.gdshader")
+const FROZEN_ICE_SHADER := preload("res://assets/FX/checker_frozen_ice.gdshader")
+const FROZEN_FROST_SHADER := preload("res://assets/FX/checker_frozen_frost.gdshader")
 const ARC_ATLAS := preload("res://assets/FX/checker_strike_atlas.svg")
 static var blue_flame_materials: Dictionary[StandardMaterial3D, ShaderMaterial] = {}
 static var ember_materials: Dictionary[StandardMaterial3D, ShaderMaterial] = {}
@@ -38,6 +44,14 @@ static var surface_rim_mesh: CylinderMesh
 static var surface_rim_materials: Dictionary[int, ShaderMaterial] = {}
 static var ghost_materials: Dictionary[int, ShaderMaterial] = {}
 static var wind_mesh: CylinderMesh
+static var _ice_shell_mat: ShaderMaterial
+static var _ice_spire_mat: ShaderMaterial
+static var _ice_frost_mat: ShaderMaterial
+static var _ice_dome_mesh: ArrayMesh
+static var _ice_spire_mesh: ArrayMesh
+static var _ice_mote_mesh: SphereMesh
+static var _ice_mote_ramp: Gradient
+static var _shield_pip_mat: StandardMaterial3D
 
 enum Icon {
 	NONE, GHOST, SNIPER, EXPLOSIVE, ARMORED, SNOWFLAKE, FLOATING, LIGHTNING, STICKY, RUBBER,
@@ -51,31 +65,31 @@ const ICON_NAMES := {
 	Icon.GHOST: "Призрачная",
 	Icon.SNIPER: "Снайперская",
 	Icon.EXPLOSIVE: "Взрывная",
-	Icon.ARMORED: "Тяжёлая",
+	Icon.ARMORED: "Броневая",
 	Icon.SNOWFLAKE: "Ледяная",
 	Icon.FLOATING: "Парящая",
 	Icon.LIGHTNING: "Молниеносная",
 	Icon.STICKY: "Липкая",
 	Icon.RUBBER: "Резиновая",
-	Icon.LUCKY: "Шашка удачи",
+	Icon.LUCKY: "Удачная",
 	Icon.UNSTOPPABLE: "Неудержимая",
 }
 const ICON_DETAILS := {
-	Icon.NONE: "Стандартная шашка.",
-	Icon.GHOST: "До первого удара неуязвима. При первом ударе проходит сквозь шашки, активирует их свойства, а после остановки становится твёрдой.",
-	Icon.SNIPER: "При прицеливании лазер показывает путь шашки, рикошеты и конечную точку.",
-	Icon.EXPLOSIVE: "Через 2 секунды после первого столкновения расталкивает соседей взрывом.",
-	Icon.ARMORED: "Скользит медленнее и толкает другие шашки без собственного отскока.",
-	Icon.SNOWFLAKE: "Разгоняется сильнее и дольше скользит.",
-	Icon.FLOATING: "После первого вылета парит у края. Её можно вернуть на поле в следующий ход владельца.",
-	Icon.LIGHTNING: "При столкновении пускает цепь молний, которая слегка толкает вражеские шашки.",
-	Icon.STICKY: "При столкновении сцепляется с другой шашкой, пока одна из них не покинет поле.",
-	Icon.RUBBER: "Сильно отскакивает от шашек и препятствий.",
-	Icon.LUCKY: "В начале каждого хода получает случайную способность до конца хода. Иногда способность не выпадает.",
-	Icon.UNSTOPPABLE: "Игнорирует все эффекты разлитых зелий.",
+	Icon.NONE: "Стандартная шашка. Очки за столкновения с шашками соперника.",
+	Icon.GHOST: "Проходит сквозь шашки и активирует их, затем материализуется и раздвигает соседей. Очки за пересечённых врагов за один пролёт.",
+	Icon.SNIPER: "Повышенная скорость, точная траектория и лазер. Бонус за выбивание отмеченной цели, штраф за лишние выбитые шашки.",
+	Icon.EXPLOSIVE: "Взрывается через 2 с после удара (перезарядка 1 ход); при попадании по ней взрыв вдвое слабее. Бонус за цепь от 3 шашек.",
+	Icon.ARMORED: "Тяжёлая и медленная: бьёт сильнее на короткой дистанции. Двойной бонус за выбивание тяжеловесов и серии выбиваний.",
+	Icon.SNOWFLAKE: "Замораживает первую задетую шашку врага на 1 ход. Очки с растущим множителем за серию заморозок без промаха.",
+	Icon.FLOATING: "При ударе взлетает и неуязвима 1 ход (перезарядка 1 ход). Небольшой бонус за выживание каждый ход.",
+	Icon.LIGHTNING: "При ударе пускает молнию по случайным врагам. Очки за поражённые цели и длину дуговой цепи.",
+	Icon.STICKY: "При столкновении сцепляется с шашкой врага. Очки за удержание ключевой шашки и утягивание её за край стола.",
+	Icon.RUBBER: "Высокая упругость и сильный отскок от шашек и бортиков. Очки за каскадные рикошеты.",
+	Icon.LUCKY: "Каждый ход получает случайную способность другой шашки и даёт повышенные очки за выполнение её условий.",
+	Icon.UNSTOPPABLE: "Не сдвигается первые 3 удара, но сама атакует и может упасть. Очки растут с числом задетых за удар врагов.",
 }
 const LUCKY_ROLLS: Array[Icon] = [
-	Icon.NONE, Icon.GHOST, Icon.SNIPER, Icon.EXPLOSIVE, Icon.ARMORED, Icon.SNOWFLAKE,
+	Icon.GHOST, Icon.SNIPER, Icon.EXPLOSIVE, Icon.ARMORED, Icon.SNOWFLAKE,
 	Icon.FLOATING, Icon.LIGHTNING, Icon.STICKY, Icon.RUBBER, Icon.UNSTOPPABLE,
 ]
 const ICON_RADIUS := 0.101
@@ -154,7 +168,10 @@ var exploded := false
 var fuse_origin := Vector3.ZERO
 var _fuse_sparks: FuseSparks
 var lightning_used := false
-var ghost_spent := false
+var freeze_used := false
+var frozen_turns := 0
+var frozen_applied_turn := -1
+var ghost_phasing := false
 var solid_materials: Dictionary[MeshInstance3D, Material] = {}
 var glued := false:
 	set(value):
@@ -165,7 +182,16 @@ var glued := false:
 			stretch_amount = 0.0
 			_impact_basis = Basis.IDENTITY
 			_update_visual_pose()
-var float_used := false
+var airborne := false
+var airborne_until_turn := -1
+var float_cooldown := 0
+var float_cooldown_until_turn := -1
+var blast_cooldown := 0
+var blast_cooldown_until_turn := -1
+var blast_power_scale := 1.0
+var unstoppable_shield := 0
+var unstoppable_attacking := false
+var _last_shield_hit_times: Dictionary[int, float] = {}
 var wind_effect: MeshInstance3D
 var wind_lift := 0.0
 var wind_transition: Tween
@@ -176,12 +202,19 @@ var hovering := false:
 			return
 		hovering = value
 		if wind_effect:
+			if hovering:
+				wind_effect.show()
 			if wind_transition and wind_transition.is_running():
 				wind_transition.kill()
 			wind_transition = create_tween().set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
 			wind_transition.tween_method(_set_wind_lift, wind_lift, float(hovering), 0.20)
 			set_physics_process(true)
-var hover_started_turn := -1
+var status_fx: Node3D
+var _ice_shell: Node3D
+var _ice_particles: CPUParticles3D
+var _ice_tween: Tween
+var _shield_pips: Node3D
+var _surface_rim_node: MeshInstance3D
 var rail_boost_used := false
 var zone_hits := 0
 var zone_speed_pending := false
@@ -228,9 +261,6 @@ func _ready() -> void:
 	planar_shape.shape = planar_shape.shape.duplicate()
 	place_on_board(position, rotation.y)
 	planar_body.body_entered.connect(_report_contact)
-	if is_intangible():
-		planar_body.collision_layer = 0
-		planar_body.collision_mask = 0
 	_refresh_contact_properties()
 	if icon == Icon.SNOWFLAKE or icon == Icon.EXPLOSIVE or icon == Icon.LIGHTNING:
 		_coat_surface()
@@ -242,8 +272,13 @@ func _ready() -> void:
 		var emblem := _build_emblem(icon)
 		emblem.name = "Emblem"
 		visual.add_child(emblem)
-	if is_intangible():
-		_apply_ghost_look()
+	status_fx = Node3D.new()
+	status_fx.name = &"StatusFX"
+	add_child(status_fx)
+	if icon == Icon.UNSTOPPABLE:
+		unstoppable_shield = UNSTOPPABLE_MAX_HITS
+		sync_unstoppable_freeze()
+		_update_unstoppable_visual()
 	reset_physics_interpolation()
 
 
@@ -313,36 +348,52 @@ func set_zone_power(multiplier: float) -> void:
 	_refresh_contact_properties()
 
 
-func roll_lucky_ability(rng: RandomNumberGenerator) -> void:
+func roll_lucky_ability(rng: RandomNumberGenerator, _current_turn := 0) -> void:
 	if icon != Icon.LUCKY:
 		return
-	if is_intangible():
-		spend_ghost()
+	if ghost_phasing:
+		end_ghost_phase()
 	_lucky_ability = LUCKY_ROLLS[rng.randi_range(0, LUCKY_ROLLS.size() - 1)]
-	ghost_spent = false
+	freeze_used = false
+	lightning_used = false
 	exploded = false
-	if not hovering:
-		float_used = false
-	wind_effect.visible = ability == Icon.FLOATING or hovering
+	fuse = -1.0
+	if is_instance_valid(_fuse_sparks):
+		_fuse_sparks.queue_free()
+		_fuse_sparks = null
+	blast_cooldown = 0
+	blast_cooldown_until_turn = -1
+	float_cooldown = 0
+	float_cooldown_until_turn = -1
+	unstoppable_attacking = false
+	unstoppable_shield = UNSTOPPABLE_MAX_HITS if ability == Icon.UNSTOPPABLE else 0
+	if wind_effect:
+		wind_effect.visible = ability == Icon.FLOATING or hovering
 	_refresh_contact_properties()
-	if ability == Icon.GHOST:
-		planar_body.collision_layer = 0
-		planar_body.collision_mask = 0
-		_apply_ghost_look()
+	sync_unstoppable_freeze()
+	_update_unstoppable_visual()
 
 
 func ignores_puddles() -> bool:
-	return ability == Icon.UNSTOPPABLE
+	return false
 
 
 func _refresh_contact_properties() -> void:
 	planar_body.mass = ARMORED_MASS * zone_power if ability == Icon.ARMORED else 1.0
-	planar_body.linear_damp = 0.04 / zone_power if ability == Icon.SNOWFLAKE else NORMAL_DAMP
-	contact_material.friction = ICE_FRICTION / zone_power if ability == Icon.SNOWFLAKE else NORMAL_FRICTION
+	planar_body.linear_damp = SNIPER_DAMP / zone_power if ability == Icon.SNIPER else NORMAL_DAMP
 	match ability:
-		Icon.RUBBER: contact_material.bounce = minf(0.96, RUBBER_BOUNCE * zone_power)
-		Icon.ARMORED: contact_material.bounce = 0.0
-		_: contact_material.bounce = NORMAL_BOUNCE
+		Icon.RUBBER:
+			contact_material.friction = RUBBER_FRICTION
+			contact_material.bounce = minf(0.98, RUBBER_BOUNCE * zone_power)
+		Icon.ARMORED:
+			contact_material.friction = ARMORED_FRICTION
+			contact_material.bounce = 0.0
+		Icon.SNIPER:
+			contact_material.friction = SNIPER_FRICTION
+			contact_material.bounce = NORMAL_BOUNCE
+		_:
+			contact_material.friction = NORMAL_FRICTION
+			contact_material.bounce = NORMAL_BOUNCE
 
 
 func resize_in_zone(multiplier: float) -> void:
@@ -426,6 +477,7 @@ func finish_teleport_drop() -> void:
 	planar_body.collision_layer = _teleport_collision_layer
 	planar_body.collision_mask = _teleport_collision_mask
 	stop_motion()
+	sync_unstoppable_freeze()
 	_set_teleport_settle(0.0)
 	_teleport_settle = create_tween().set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
 	_teleport_settle.tween_method(_set_teleport_settle, 0.0, 1.0, 0.23)
@@ -440,7 +492,7 @@ func _set_teleport_settle(progress: float) -> void:
 
 func show_turn_aura(active: bool) -> void:
 	if turn_aura:
-		turn_aura.visible = active and not falling
+		turn_aura.visible = active and not falling and not is_frozen()
 
 
 func set_turn_aura_selected(active: bool) -> void:
@@ -449,7 +501,7 @@ func set_turn_aura_selected(active: bool) -> void:
 
 
 func stretch_on_impact(world_direction: Vector3, strength: float) -> void:
-	if glued:
+	if glued or is_immovable():
 		return
 	var peak := lerpf(0.19, 0.49, clampf(strength, 0.0, 1.0))
 	if stretch_amount > peak:
@@ -490,6 +542,9 @@ func _update_visual_pose() -> void:
 	if turn_aura:
 		turn_aura.scale = Vector3.ONE * _visual_size
 		turn_aura.position.y = -0.052 * _visual_size + base_shift
+	if status_fx:
+		status_fx.position.y = visual.position.y
+		status_fx.scale = Vector3.ONE * _visual_size
 
 
 func _coat_surface() -> void:
@@ -549,17 +604,18 @@ func _add_surface_rim() -> void:
 	rim.position.y = 0.046
 	if icon == Icon.LIGHTNING:
 		rim.scale = Vector3(1.15, 1.13, 1.15)
+	_surface_rim_node = rim
 	$Visual.add_child(rim)
 
 
 func _apply_ghost_look() -> void:
 	# The inner cylinder would stack another see-through layer under the face.
 	$Visual/InnerInsert/Body.hide()
-	var emblem := visual.get_node("Emblem")
+	var emblem := visual.get_node_or_null("Emblem")
 	for part: MeshInstance3D in visual.find_children("*", "MeshInstance3D", true, false):
 		if not part.visible:
 			continue
-		var is_emblem := emblem.is_ancestor_of(part)
+		var is_emblem := emblem != null and emblem.is_ancestor_of(part)
 		var variant := side * 2 + int(is_emblem)
 		if not ghost_materials.has(variant):
 			var material := ShaderMaterial.new()
@@ -638,8 +694,9 @@ func _report_contact(body: Node) -> void:
 		struck.emit(other)
 
 
-func start_fuse() -> void:
+func start_fuse(power_scale := 1.0) -> void:
 	fuse = FUSE_DURATION
+	blast_power_scale = power_scale
 	fuse_origin = global_position
 	_fuse_sparks = FuseSparks.new()
 	var tip := Vector3.UP * (ICON_SEAT + ICON_DEPTH)
@@ -655,30 +712,406 @@ func tick_fuse(delta: float) -> bool:
 	fuse -= delta
 	if fuse <= 0.0:
 		return true
-	_fuse_sparks.set_heat(1.0 - fuse / FUSE_DURATION)
+	if is_instance_valid(_fuse_sparks):
+		_fuse_sparks.set_heat(1.0 - fuse / FUSE_DURATION)
 	return false
 
 
-func finish_fuse() -> void:
+func finish_fuse(current_turn := 0) -> void:
 	fuse = -1.0
 	exploded = true
-	_fuse_sparks.burst()
+	blast_cooldown = 1
+	blast_cooldown_until_turn = current_turn + 2
+	blast_power_scale = 1.0
+	if is_instance_valid(_fuse_sparks):
+		_fuse_sparks.burst()
 	_fuse_sparks = null
+	_update_blast_cooldown_visual()
 
 
 func is_intangible() -> bool:
-	return teleport_dropping or (ability == Icon.GHOST and not ghost_spent)
+	return teleport_dropping or airborne or ghost_phasing
+
+
+func is_frozen() -> bool:
+	return frozen_turns > 0
+
+
+func is_immovable() -> bool:
+	return (ability == Icon.UNSTOPPABLE and unstoppable_shield > 0
+		and not unstoppable_attacking and not falling and not teleport_dropping and not airborne)
+
+
+func is_heavyweight() -> bool:
+	return ability == Icon.ARMORED or ability == Icon.UNSTOPPABLE or size_scale > 1.05 or mass > 1.2
+
+
+func apply_freeze(current_turn: int) -> void:
+	if falling:
+		return
+	frozen_turns = 1
+	frozen_applied_turn = current_turn
+	show_turn_aura(false)
+	_update_frozen_visual()
+
+
+func tick_freeze_turn(turn_just_ended: int, current_turn: int) -> void:
+	if frozen_turns <= 0:
+		return
+	if side == turn_just_ended and frozen_applied_turn < current_turn:
+		frozen_turns = maxi(0, frozen_turns - 1)
+		_update_frozen_visual()
+
+
+func can_trigger_float() -> bool:
+	return (ability == Icon.FLOATING and not airborne and float_cooldown <= 0
+		and not falling and not teleport_dropping)
+
+
+func begin_airborne(current_turn: int) -> void:
+	if falling:
+		return
+	airborne = true
+	airborne_until_turn = current_turn + 2
+	hovering = true
+	planar_body.collision_layer = 0
+	planar_body.collision_mask = 0
+	sync_unstoppable_freeze()
+
+
+func should_land_airborne(current_turn: int) -> bool:
+	return airborne and airborne_until_turn >= 0 and current_turn >= airborne_until_turn
+
+
+func end_airborne(cooldown_until_turn: int) -> void:
+	airborne = false
+	airborne_until_turn = -1
+	hovering = false
+	float_cooldown = 1
+	float_cooldown_until_turn = cooldown_until_turn
+	if not falling and not ghost_phasing and not teleport_dropping:
+		planar_body.collision_layer = 1
+		planar_body.collision_mask = 1
+	sync_unstoppable_freeze()
+
+
+func can_prime_blast() -> bool:
+	return (ability == Icon.EXPLOSIVE and fuse < 0.0 and blast_cooldown <= 0
+		and not exploded and not falling and not teleport_dropping)
+
+
+func tick_cooldowns(current_turn: int) -> void:
+	if float_cooldown > 0 and float_cooldown_until_turn >= 0 and current_turn >= float_cooldown_until_turn:
+		float_cooldown = 0
+		float_cooldown_until_turn = -1
+	if blast_cooldown > 0 and blast_cooldown_until_turn >= 0 and current_turn >= blast_cooldown_until_turn:
+		blast_cooldown = 0
+		blast_cooldown_until_turn = -1
+		exploded = false
+		_update_blast_cooldown_visual()
+
+
+func begin_ghost_phase() -> void:
+	if ability != Icon.GHOST or ghost_phasing:
+		return
+	ghost_phasing = true
+	planar_body.collision_layer = 0
+	planar_body.collision_mask = 0
+	_apply_ghost_look()
+
+
+func end_ghost_phase() -> void:
+	if not ghost_phasing:
+		return
+	ghost_phasing = false
+	if not falling and not airborne and not teleport_dropping:
+		planar_body.collision_layer = 1
+		planar_body.collision_mask = 1
+	if not solid_materials.is_empty():
+		for part: MeshInstance3D in solid_materials:
+			if is_instance_valid(part):
+				part.material_override = solid_materials[part]
+		solid_materials.clear()
+	$Visual/InnerInsert/Body.show()
 
 
 func spend_ghost() -> void:
-	ghost_spent = true
-	planar_body.collision_layer = 1
-	planar_body.collision_mask = 1
-	if not solid_materials.is_empty():
-		for part: MeshInstance3D in solid_materials:
-			part.material_override = solid_materials[part]
-		solid_materials.clear()
-		$Visual/InnerInsert/Body.show()
+	end_ghost_phase()
+
+
+func sync_unstoppable_freeze() -> void:
+	if process_mode == Node.PROCESS_MODE_DISABLED or falling or teleport_dropping:
+		return
+	var immovable := is_immovable()
+	planar_body.freeze_mode = RigidBody2D.FREEZE_MODE_STATIC
+	planar_body.freeze = immovable
+	if immovable:
+		stop_motion()
+
+
+func absorb_unstoppable_hit(attacker: Checker, time_sec: float) -> bool:
+	if not is_immovable():
+		return false
+	var aid := attacker.get_instance_id() if is_instance_valid(attacker) else 0
+	var prev: float = _last_shield_hit_times.get(aid, -1.0)
+	if prev >= 0.0 and (time_sec - prev) < 0.08:
+		return false
+	_last_shield_hit_times[aid] = time_sec
+	unstoppable_shield = maxi(0, unstoppable_shield - 1)
+	_update_unstoppable_visual()
+	if unstoppable_shield == 0:
+		sync_unstoppable_freeze()
+	return true
+
+
+static func _add_outward_tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, center: Vector3) -> void:
+	var centroid := (a + b + c) / 3.0
+	var normal := (c - a).cross(b - a)
+	if normal.dot(centroid - center) < 0.0:
+		st.add_vertex(a)
+		st.add_vertex(c)
+		st.add_vertex(b)
+	else:
+		st.add_vertex(a)
+		st.add_vertex(b)
+		st.add_vertex(c)
+
+
+static func _build_ice_dome_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	st.set_smooth_group(-1)
+	const SEGMENTS := 9
+	var base_ring: Array[Vector3] = []
+	var shoulder_ring: Array[Vector3] = []
+	var crown_ring: Array[Vector3] = []
+	for i in SEGMENTS:
+		var a := TAU * float(i) / float(SEGMENTS)
+		var dir := Vector3(cos(a), 0.0, sin(a))
+		var r_base := RADIUS * 1.24 + sin(float(i) * 2.7 + 0.4) * 0.015
+		var r_shoulder := RADIUS * 1.15 + cos(float(i) * 3.1) * 0.014
+		var r_crown := RADIUS * 0.78 + sin(float(i) * 4.1 + 1.1) * 0.014
+		var y_shoulder := HALF_HEIGHT * 1.35 + cos(float(i) * 2.3) * 0.010
+		var y_crown := HALF_HEIGHT * 2.15 + sin(float(i) * 3.5) * 0.012
+		base_ring.append(dir * r_base)
+		shoulder_ring.append(dir * r_shoulder + Vector3.UP * y_shoulder)
+		crown_ring.append(dir * r_crown + Vector3.UP * y_crown)
+	var apex := Vector3(0.016, HALF_HEIGHT * 2.65, -0.012)
+	var center := Vector3(0.0, HALF_HEIGHT * 1.1, 0.0)
+	for i in SEGMENTS:
+		var j := (i + 1) % SEGMENTS
+		_add_outward_tri(st, base_ring[i], base_ring[j], shoulder_ring[j], center)
+		_add_outward_tri(st, base_ring[i], shoulder_ring[j], shoulder_ring[i], center)
+		_add_outward_tri(st, shoulder_ring[i], shoulder_ring[j], crown_ring[j], center)
+		_add_outward_tri(st, shoulder_ring[i], crown_ring[j], crown_ring[i], center)
+		_add_outward_tri(st, crown_ring[i], crown_ring[j], apex, center)
+	st.generate_normals()
+	return st.commit()
+
+
+static func _build_ice_spire_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	st.set_smooth_group(-1)
+	const SIDES := 5
+	var base_ring: Array[Vector3] = []
+	var shoulder_ring: Array[Vector3] = []
+	for i in SIDES:
+		var a := TAU * float(i) / float(SIDES)
+		var dir := Vector3(cos(a), 0.0, sin(a))
+		var jitter := 1.0 + 0.14 * sin(float(i) * 2.4)
+		base_ring.append(dir * (0.032 * jitter))
+		shoulder_ring.append(dir * (0.023 * jitter) + Vector3.UP * 0.095)
+	var apex := Vector3(0.004, 0.148, -0.003)
+	var center := Vector3(0.0, 0.06, 0.0)
+	for i in SIDES:
+		var j := (i + 1) % SIDES
+		_add_outward_tri(st, base_ring[i], base_ring[j], shoulder_ring[j], center)
+		_add_outward_tri(st, base_ring[i], shoulder_ring[j], shoulder_ring[i], center)
+		_add_outward_tri(st, shoulder_ring[i], shoulder_ring[j], apex, center)
+	st.generate_normals()
+	return st.commit()
+
+
+static func _ensure_ice_resources() -> void:
+	if _ice_shell_mat == null:
+		_ice_shell_mat = ShaderMaterial.new()
+		_ice_shell_mat.shader = FROZEN_ICE_SHADER
+		_ice_shell_mat.set_shader_parameter("noise_tex", KNOCKOUT_NOISE)
+		_ice_shell_mat.set_shader_parameter("alpha_core", 0.36)
+		_ice_shell_mat.set_shader_parameter("alpha_rim", 0.92)
+		_ice_shell_mat.set_shader_parameter("emission_strength", 0.85)
+	if _ice_spire_mat == null:
+		_ice_spire_mat = ShaderMaterial.new()
+		_ice_spire_mat.shader = FROZEN_ICE_SHADER
+		_ice_spire_mat.set_shader_parameter("noise_tex", KNOCKOUT_NOISE)
+		_ice_spire_mat.set_shader_parameter("deep_color", Vector3(0.14, 0.50, 0.78))
+		_ice_spire_mat.set_shader_parameter("mid_color", Vector3(0.50, 0.86, 1.0))
+		_ice_spire_mat.set_shader_parameter("rim_color", Vector3(0.92, 0.99, 1.0))
+		_ice_spire_mat.set_shader_parameter("alpha_core", 0.54)
+		_ice_spire_mat.set_shader_parameter("alpha_rim", 0.96)
+		_ice_spire_mat.set_shader_parameter("emission_strength", 1.05)
+	if _ice_frost_mat == null:
+		_ice_frost_mat = ShaderMaterial.new()
+		_ice_frost_mat.shader = FROZEN_FROST_SHADER
+		_ice_frost_mat.set_shader_parameter("noise_tex", KNOCKOUT_NOISE)
+	if _ice_dome_mesh == null:
+		_ice_dome_mesh = _build_ice_dome_mesh()
+	if _ice_spire_mesh == null:
+		_ice_spire_mesh = _build_ice_spire_mesh()
+	if _ice_mote_mesh == null:
+		_ice_mote_mesh = SphereMesh.new()
+		_ice_mote_mesh.radius = 0.011
+		_ice_mote_mesh.height = 0.022
+		_ice_mote_mesh.radial_segments = 4
+		_ice_mote_mesh.rings = 1
+		var mote_mat := StandardMaterial3D.new()
+		mote_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mote_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mote_mat.vertex_color_use_as_albedo = true
+		mote_mat.albedo_color = Color(0.85, 0.97, 1.0, 1.0)
+		_ice_mote_mesh.material = mote_mat
+	if _ice_mote_ramp == null:
+		_ice_mote_ramp = Gradient.new()
+		_ice_mote_ramp.offsets = PackedFloat32Array([0.0, 0.25, 0.75, 1.0])
+		_ice_mote_ramp.colors = PackedColorArray([
+			Color(0.55, 0.90, 1.0, 0.0),
+			Color(0.82, 0.97, 1.0, 0.92),
+			Color(0.58, 0.90, 1.0, 0.72),
+			Color(0.55, 0.90, 1.0, 0.0),
+		])
+
+
+func _update_frozen_visual() -> void:
+	if not status_fx:
+		return
+	if frozen_turns <= 0:
+		if is_instance_valid(_ice_shell):
+			_ice_shell.hide()
+		if is_instance_valid(_ice_particles):
+			_ice_particles.emitting = false
+		return
+	var was_hidden := not is_instance_valid(_ice_shell) or not _ice_shell.visible
+	if not is_instance_valid(_ice_shell):
+		_ensure_ice_resources()
+		_ice_shell = Node3D.new()
+		_ice_shell.name = &"IceShell"
+		status_fx.add_child(_ice_shell)
+
+		var frost_plane := PlaneMesh.new()
+		frost_plane.size = Vector2(RADIUS * 4.4, RADIUS * 4.4)
+		var frost_patch := MeshInstance3D.new()
+		frost_patch.name = &"FrostPatch"
+		frost_patch.mesh = frost_plane
+		frost_patch.material_override = _ice_frost_mat
+		frost_patch.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		frost_patch.position = Vector3(0.0, -HALF_HEIGHT + 0.008, 0.0)
+		_ice_shell.add_child(frost_patch)
+
+		var dome := MeshInstance3D.new()
+		dome.name = &"IceDome"
+		dome.mesh = _ice_dome_mesh
+		dome.material_override = _ice_shell_mat
+		dome.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		dome.position = Vector3(0.0, -HALF_HEIGHT + 0.004, 0.0)
+		_ice_shell.add_child(dome)
+
+		const SPIRE_ANGLES := [0.15, 0.88, 1.54, 2.26, 2.95, 3.68, 4.42, 5.10, 5.76]
+		const SPIRE_SCALES := [1.18, 0.74, 1.05, 0.66, 1.26, 0.82, 1.12, 0.70, 0.94]
+		const SPIRE_TILTS := [0.34, 0.52, 0.28, 0.56, 0.30, 0.46, 0.36, 0.50, 0.40]
+		const SPIRE_RADII := [1.02, 1.12, 0.96, 1.14, 1.00, 1.08, 0.98, 1.10, 1.04]
+		for i in SPIRE_ANGLES.size():
+			var angle: float = SPIRE_ANGLES[i]
+			var spire := MeshInstance3D.new()
+			spire.mesh = _ice_spire_mesh
+			spire.material_override = _ice_spire_mat
+			spire.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			var dir := Vector3(cos(angle), 0.0, sin(angle))
+			spire.position = dir * (RADIUS * SPIRE_RADII[i]) + Vector3(0.0, -HALF_HEIGHT + 0.010, 0.0)
+			spire.basis = (Basis(Vector3.UP, -angle + 0.18 * sin(float(i)))
+				* Basis(Vector3.FORWARD, SPIRE_TILTS[i])
+				* Basis(Vector3.UP, float(i) * 0.7))
+			spire.scale = Vector3.ONE * SPIRE_SCALES[i]
+			_ice_shell.add_child(spire)
+
+		_ice_particles = CPUParticles3D.new()
+		_ice_particles.name = &"FrostMotes"
+		_ice_particles.amount = 14
+		_ice_particles.lifetime = 1.15
+		_ice_particles.local_coords = true
+		_ice_particles.mesh = _ice_mote_mesh
+		_ice_particles.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_ice_particles.emission_shape = CPUParticles3D.EMISSION_SHAPE_RING
+		_ice_particles.emission_ring_axis = Vector3.UP
+		_ice_particles.emission_ring_radius = RADIUS * 1.18
+		_ice_particles.emission_ring_inner_radius = RADIUS * 0.82
+		_ice_particles.emission_ring_height = HALF_HEIGHT * 1.4
+		_ice_particles.direction = Vector3.UP
+		_ice_particles.spread = 46.0
+		_ice_particles.initial_velocity_min = 0.05
+		_ice_particles.initial_velocity_max = 0.13
+		_ice_particles.gravity = Vector3(0.0, 0.05, 0.0)
+		_ice_particles.angular_velocity_min = -90.0
+		_ice_particles.angular_velocity_max = 90.0
+		_ice_particles.scale_amount_min = 0.55
+		_ice_particles.scale_amount_max = 1.15
+		_ice_particles.color_ramp = _ice_mote_ramp
+		_ice_shell.add_child(_ice_particles)
+
+	_ice_shell.show()
+	if is_instance_valid(_ice_particles):
+		_ice_particles.emitting = true
+	if was_hidden:
+		if _ice_tween and _ice_tween.is_running():
+			_ice_tween.kill()
+		_ice_shell.scale = Vector3(0.72, 0.45, 0.72)
+		_ice_tween = create_tween().set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		_ice_tween.tween_property(_ice_shell, "scale", Vector3.ONE, 0.20)
+
+
+func _update_unstoppable_visual() -> void:
+	if not status_fx or process_mode == Node.PROCESS_MODE_DISABLED:
+		if is_instance_valid(_shield_pips):
+			_shield_pips.hide()
+		return
+	var show_pips := ability == Icon.UNSTOPPABLE and unstoppable_shield > 0 and not falling
+	if not show_pips:
+		if is_instance_valid(_shield_pips):
+			_shield_pips.hide()
+		return
+	if not is_instance_valid(_shield_pips):
+		if _shield_pip_mat == null:
+			_shield_pip_mat = StandardMaterial3D.new()
+			_shield_pip_mat.albedo_color = Color(1.0, 0.80, 0.34)
+			_shield_pip_mat.metallic = 0.65
+			_shield_pip_mat.roughness = 0.25
+			_shield_pip_mat.emission_enabled = true
+			_shield_pip_mat.emission = Color(1.0, 0.68, 0.18)
+			_shield_pip_mat.emission_energy_multiplier = 0.95
+		_shield_pips = Node3D.new()
+		_shield_pips.name = &"ShieldPips"
+		status_fx.add_child(_shield_pips)
+		var gem_mesh := CylinderMesh.new()
+		gem_mesh.top_radius = 0.015
+		gem_mesh.bottom_radius = 0.023
+		gem_mesh.height = 0.038
+		gem_mesh.radial_segments = 6
+		for i in UNSTOPPABLE_MAX_HITS:
+			var angle := TAU * float(i) / float(UNSTOPPABLE_MAX_HITS)
+			var pip := MeshInstance3D.new()
+			pip.mesh = gem_mesh
+			pip.material_override = _shield_pip_mat
+			pip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			pip.position = Vector3(cos(angle) * RADIUS * 0.92, HALF_HEIGHT + 0.036, sin(angle) * RADIUS * 0.92)
+			_shield_pips.add_child(pip)
+	_shield_pips.show()
+	for i in _shield_pips.get_child_count():
+		_shield_pips.get_child(i).visible = i < unstoppable_shield
+
+
+func _update_blast_cooldown_visual() -> void:
+	if is_instance_valid(_surface_rim_node) and icon == Icon.EXPLOSIVE:
+		_surface_rim_node.visible = blast_cooldown <= 0
 
 
 func is_in_motion() -> bool:
@@ -686,24 +1119,30 @@ func is_in_motion() -> bool:
 		or absf(planar_body.angular_velocity) > 0.6)
 
 
-static func blast_velocity(offset: Vector3, power: float) -> Vector3:
-	var strength := BLAST_STRENGTH * power * (1.0 - offset.length() / (BLAST_RANGE * power))
+static func blast_velocity(offset: Vector3, power: float, strength_scale := 1.0) -> Vector3:
+	var strength := BLAST_STRENGTH * power * strength_scale * (1.0 - offset.length() / (BLAST_RANGE * power))
 	return offset.normalized() * maxf(strength, 0.0)
 
 
 func shot_multiplier() -> float:
 	match ability:
-		Icon.SNOWFLAKE: return 1.0 + 0.15 * zone_power
-		Icon.ARMORED: return 1.0 + 0.50 * zone_power
+		Icon.ARMORED: return 1.0 + 1.55 * zone_power
+		Icon.SNIPER: return 1.0 + 0.35 * zone_power
 		_: return 1.0
 
 
 func leave_board(outward: Vector3) -> void:
 	falling = true
+	airborne = false
+	hovering = false
+	frozen_turns = 0
+	unstoppable_attacking = false
 	_prepare_knockout()
 	show_turn_aura(false)
 	if wind_effect:
 		wind_effect.hide()
+	if status_fx:
+		status_fx.hide()
 	fall_velocity = linear_velocity
 	# A slow piece still tips clear of the raised board after its center crosses the edge.
 	fall_velocity += outward * maxf(1.18 - fall_velocity.dot(outward), 0.0)

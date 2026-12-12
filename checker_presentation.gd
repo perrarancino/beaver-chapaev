@@ -18,9 +18,10 @@ const ENGRAVING_RESOLUTION := Vector2i(768, 192)
 const PLAQUE_HITBOX := AABB(
 	Vector3(-PLAQUE_SIZE.x * 0.5, -PLAQUE_SIZE.y * 0.5, Props.PLAQUE_BACK),
 	Vector3(PLAQUE_SIZE.x, PLAQUE_SIZE.y, Props.PLAQUE_FRONT - Props.PLAQUE_BACK))
-const REWARD_SPACING := 0.82
-const REWARD_DEPTH := 2.15
-const SHADE_DEPTH := 2.62
+const CASE_FONT := preload("res://assets/fonts/PT_Serif-Web-Bold.ttf")
+const REWARD_SPACING := 0.49
+const REWARD_WELL_Y := 0.095
+const REWARD_HITBOX := AABB(Vector3(-0.20, -0.02, -0.20), Vector3(0.40, 0.30, 0.40))
 const MENU_DEPTH := 0.95
 const MENU_SCALE := 0.26
 const ACTIVE_MENU_ITEMS := [MenuItem.ROGUELIKE, MenuItem.CHECKERS, MenuItem.SETTINGS]
@@ -33,10 +34,6 @@ var profile: Profile
 var mode := ""
 var _group: Node3D
 var _items: Array[Dictionary] = []
-var _shade: MeshInstance3D
-var _shade_material: StandardMaterial3D
-var _light: OmniLight3D
-var _fill: OmniLight3D
 var _hearth_light: OmniLight3D
 var _menu_firelight: OmniLight3D
 var _interface: CanvasLayer
@@ -47,26 +44,25 @@ var _focus := -1
 var _hovered := -1
 var _accepting := false
 var _notice := ""
+var _reward_panel: PanelContainer
+var _reward_title: Label
+var _reward_detail: Label
+var _reward_note := ""
+var _well_rim_mats: Array[BaseMaterial3D] = []
+var _case_active_slot := -1
+var _shop_rng := RandomNumberGenerator.new()
+var _catalog_entries: Array[Dictionary] = []
+var _catalog_status: Label
+var _catalog_unlock_btn: Button
+var _catalog_detail: Label
+var _rolling_unlock := false
 
 
 func setup(view: Camera3D, wallet: Profile, hearth_light: OmniLight3D) -> void:
+	_shop_rng.randomize()
 	camera = view
 	profile = wallet
 	_hearth_light = hearth_light
-	var quad := QuadMesh.new()
-	quad.size = Vector2.ONE
-	_shade_material = StandardMaterial3D.new()
-	_shade_material.albedo_color = Color(0.025, 0.018, 0.017, 0.0)
-	_shade_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_shade_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_shade_material.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-	_shade_material.render_priority = -20
-	_shade = Props.mesh(self, quad, _shade_material, Vector3(0, 0, -SHADE_DEPTH))
-	_shade.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_shade.hide()
-
-	_light = _prop_light(Vector3(-1.2, 1.4, -0.45), Color("ffdbb4"), 2.15)
-	_fill = _prop_light(Vector3(1.1, 0.55, -1.25), Color("b5d9ff"), 1.06)
 	_menu_firelight = _prop_light(Vector3.ZERO, _hearth_light.light_color, 0.0)
 	_menu_firelight.omni_range = 1.68
 	_menu_firelight.omni_attenuation = 1.4
@@ -170,23 +166,37 @@ func leave_menu() -> void:
 	tween.tween_callback(_clear_group)
 
 
-func show_rewards(rewards: Array[Dictionary], note: String) -> void:
+func show_rewards(rewards: Array[Dictionary], note: String, case_model: Node3D) -> void:
 	mode = "rewards"
 	_new_group()
-	_group.position.z = -REWARD_DEPTH
-	_group.hide()
-	_sign(_group, "Выбери награду", Vector3(0, 0.64, 0), 0.0037)
-	_sign(_group, note, Vector3(0, 0.49, 0), 0.0022, GOLD)
+	_group.top_level = true
+	_group.global_transform = case_model.global_transform
+	_well_rim_mats.clear()
+	_case_active_slot = -1
+	for i in 3:
+		var rim_mesh := case_model.find_child("WellRim_%d" % i, true, false) as MeshInstance3D
+		if is_instance_valid(rim_mesh):
+			var base_mat := rim_mesh.get_active_material(0)
+			var rim_mat := (base_mat.duplicate() if base_mat is BaseMaterial3D else Props.material(Color("d9a25c"), 0.28, 0.90)) as BaseMaterial3D
+			rim_mat.emission_enabled = true
+			rim_mat.emission = Color("ffd573")
+			rim_mat.emission_energy_multiplier = 0.0
+			rim_mesh.set_surface_override_material(0, rim_mat)
+			_well_rim_mats.append(rim_mat)
+		else:
+			_well_rim_mats.append(null)
 	for i in rewards.size():
-		_add_reward(rewards[i], i)
-	Props.overlay_layers(_group)
-	_layout()
-	_shade.show()
-	var entrance := create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
-	entrance.tween_method(_dim, 0.0, 0.72, 0.38)
-	entrance.tween_callback(_group.show)
-	entrance.tween_method(_lift_rewards, 0.0, 1.0, 0.36)
-	await entrance.finished
+		_add_reward(rewards[i], i, case_model)
+	var lamp := OmniLight3D.new()
+	lamp.light_color = Color("ffdfb8")
+	lamp.light_energy = 0.85
+	lamp.omni_range = 2.8
+	lamp.position = Vector3(0.0, 0.95, 0.25)
+	_group.add_child(lamp)
+	_build_reward_panel(note)
+
+
+func enable_rewards() -> void:
 	_accepting = true
 
 
@@ -196,61 +206,74 @@ func rewards_are_ready() -> bool:
 
 func hide_rewards() -> void:
 	_accepting = false
-	var exit := create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	exit.tween_method(_lift_rewards, 1.0, 0.0, 0.23)
-	exit.parallel().tween_method(_dim, 0.72, 0.0, 0.28)
-	await exit.finished
-	_shade.hide()
+	_clear_page()
+	_reward_panel = null
+	_well_rim_mats.clear()
 	_clear_group()
 	mode = ""
 
 
-func _add_reward(reward: Dictionary, index: int) -> void:
+func _build_reward_panel(note: String) -> void:
+	_reward_note = note
+	_reward_panel = PanelContainer.new()
+	_reward_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_interface.add_child(_reward_panel)
+	_reward_panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
+	var finish := StyleBoxFlat.new()
+	finish.bg_color = Color("211711ee")
+	finish.border_color = Color("966638")
+	finish.set_border_width_all(1)
+	finish.set_corner_radius_all(6)
+	finish.content_margin_left = 18.0
+	finish.content_margin_right = 18.0
+	finish.content_margin_top = 8.0
+	finish.content_margin_bottom = 10.0
+	_reward_panel.add_theme_stylebox_override("panel", finish)
+	var lines := VBoxContainer.new()
+	lines.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_reward_panel.add_child(lines)
+	_reward_title = _text(lines, "Выбери одно усиление", 22, GOLD)
+	_reward_detail = _text(lines, note, 15, WARM_WHITE)
+	for label in [_reward_title, _reward_detail]:
+		label.add_theme_font_override("font", CASE_FONT)
+		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_reward_detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_layout()
+
+
+func _add_reward(reward: Dictionary, index: int, case_model: Node3D) -> void:
 	var anchor := Node3D.new()
-	anchor.position.x = (index - 1) * REWARD_SPACING
+	var slot_node := case_model.find_child("Slot%d" % index, true, false) as Node3D
+	anchor.position = slot_node.position if is_instance_valid(slot_node) else Vector3((index - 1) * REWARD_SPACING, REWARD_WELL_Y, 0.0)
 	_group.add_child(anchor)
-	var spinning := Node3D.new()
-	spinning.position.y = 0.015
-	anchor.add_child(spinning)
+	var item_model := Node3D.new()
+	anchor.add_child(item_model)
 	var title := ""
 	var detail := ""
 	match reward.kind:
 		Run.Reward.RAIL:
-			var wall := Props.fortification(0.53, 0.13, 0.27)
-			wall.position.y = -0.135
-			spinning.add_child(wall)
+			item_model.add_child(Props.fortification(0.28, 0.10, 0.13))
 			title = "Бортик"
-			detail = "Отбивает шашки"
+			detail = "Поставит на край стола бортик, от которого отскакивают шашки."
 		Run.Reward.PIECE:
-			var piece := Props.checker(spinning, Checker.Icon.NONE)
-			piece.scale = Vector3.ONE * 1.36
-			piece.rotation.x = PI * 0.30
+			var piece := Props.checker(item_model, Checker.Icon.NONE)
+			piece.position.y = Checker.HALF_HEIGHT
 			title = "Ещё шашка"
-			detail = "Поставь на стол"
+			detail = "Добавит шашку в твою расстановку. Место на столе выбираешь ты."
 		Run.Reward.ABILITY:
-			var piece := Props.checker(spinning, reward.effect)
-			piece.scale = Vector3.ONE * 1.40
-			piece.rotation.x = PI * 0.30
+			var piece := Props.checker(item_model, reward.effect)
+			piece.position.y = Checker.HALF_HEIGHT
 			title = Checker.ICON_NAMES[reward.effect]
-			detail = "Усиль шашку"
+			detail = Checker.ICON_DETAILS[reward.effect]
 		Run.Reward.PUDDLE:
 			var flask := Props.flask(Zones.COLORS[reward.effect])
-			flask.rotation.z = -0.14
-			spinning.add_child(flask)
+			flask.scale = Vector3.ONE * 0.68
+			flask.rotation.x = -PI * 0.5
+			flask.position.y = 0.135
+			item_model.add_child(flask)
 			title = Profile.POTIONS[reward.effect].name
-			detail = "Разлей на столе"
-	var caption := _sign(anchor, title, Vector3(0, -0.34, 0), 0.0022)
-	_sign(anchor, detail, Vector3(0, -0.47, 0), 0.00165, GOLD)
-	_items.append({"node": anchor, "spin": spinning, "caption": caption, "half": Vector2(0.38, 0.44)})
-
-
-func _dim(amount: float) -> void:
-	_shade_material.albedo_color.a = amount
-
-
-func _lift_rewards(progress: float) -> void:
-	_group.position.y = (progress - 1.0) * 0.24
-	_group.scale = Vector3.ONE * _fit() * lerpf(0.75, 1.0, progress)
+			detail = Profile.POTIONS[reward.effect].detail
+	_items.append({"node": anchor, "model": item_model, "title": title, "detail": detail})
 
 
 func _new_group() -> void:
@@ -284,26 +307,20 @@ func _sign(parent: Node3D, text: String, point: Vector3, pixel_size: float, colo
 	return label
 
 
-func _fit() -> float:
-	var size := get_viewport().get_visible_rect().size
-	var aspect := size.x / maxf(size.y, 1.0)
-	return clampf(aspect / (1.28 if mode == "rewards" else 0.94), 0.4, 1.0)
-
-
 func _layout() -> void:
 	if mode == "shop" and is_instance_valid(_catalog_scroll):
 		_layout_catalog()
-	var size := get_viewport().get_visible_rect().size
-	var aspect := size.x / maxf(size.y, 1.0)
-	var half_height := SHADE_DEPTH * tan(deg_to_rad(camera.fov * 0.5))
-	_shade.scale = Vector3(2.02 * half_height * aspect, 2.02 * half_height, 1)
-	if not is_instance_valid(_group):
+	var viewport_size := get_viewport().get_visible_rect().size
+	if mode == "rewards" and is_instance_valid(_reward_panel):
+		var half_width := minf(275.0, (viewport_size.x - 28.0) * 0.5)
+		_reward_panel.offset_left = -half_width
+		_reward_panel.offset_right = half_width
+		_reward_panel.offset_top = 14.0
 		return
-	_group.scale = Vector3.ONE * _fit()
-	if mode == "menu":
-		_group.scale *= MENU_SCALE
-		var offset := clampf((aspect - 0.96) * 0.47, 0.0, 0.41)
-		_group.position.x = offset
+	if mode == "menu" and is_instance_valid(_group):
+		var aspect := viewport_size.x / maxf(viewport_size.y, 1.0)
+		_group.scale = Vector3.ONE * MENU_SCALE * clampf(aspect / 0.94, 0.25, 1.0)
+		_group.position.x = clampf((aspect - 0.96) * 0.47, 0.0, 0.41)
 
 
 func update(delta: float, cursor: Vector2) -> void:
@@ -315,19 +332,28 @@ func update(delta: float, cursor: Vector2) -> void:
 	_hovered = _item_at(cursor) if _accepting else -1
 	Input.set_default_cursor_shape(Input.CURSOR_POINTING_HAND if _hovered >= 0 else Input.CURSOR_ARROW)
 	var highlight := _hovered if _hovered >= 0 else _focus
+	if mode == "rewards":
+		_reward_title.text = _items[highlight].title if highlight >= 0 else "Выбери одно усиление"
+		_reward_detail.text = _items[highlight].detail if highlight >= 0 else _reward_note
 	var blend := 1.0 - exp(-delta * 12.0)
+	if mode == "rewards":
+		_case_active_slot = highlight
+		for i in _well_rim_mats.size():
+			var rim_mat := _well_rim_mats[i]
+			if is_instance_valid(rim_mat):
+				rim_mat.emission_energy_multiplier = lerpf(
+					rim_mat.emission_energy_multiplier,
+					0.85 if i == highlight else 0.0,
+					blend)
 	for i in _items.size():
 		var item := _items[i]
 		var active := i == highlight
 		if mode == "menu":
 			_tilt_plaque(item, active, i == _hovered, cursor, blend)
 		else:
-			var spin: Node3D = item.spin
-			spin.rotation.y = wrapf(spin.rotation.y + delta * (1.6 if active else 0.78), -PI, PI)
-			spin.rotation.z = sin(_clock * 1.8 + i) * 0.095
-			spin.position.y = 0.025 + sin(_clock * 2.3 + i * 1.1) * 0.055
-			spin.scale = spin.scale.lerp(Vector3.ONE * (1.16 if active else 1.0), blend)
-			item.caption.modulate = GOLD if active else WARM_WHITE
+			var model: Node3D = item.model
+			model.rotation.y = lerp_angle(model.rotation.y, 0.22 if active else 0.0, blend)
+			model.position.y = lerpf(model.position.y, 0.055 if active else 0.0, blend)
 
 
 func _tilt_plaque(item: Dictionary, active: bool, hovered: bool, cursor: Vector2, blend: float) -> void:
@@ -355,12 +381,9 @@ func _item_at(cursor: Vector2) -> int:
 	for i in _items.size():
 		var item := _items[i]
 		var node: Node3D = item.node
-		var spot: Variant = Plane(node.global_basis.z.normalized(), node.global_position).intersects_ray(origin, direction)
-		if spot == null:
-			continue
-		var point := node.to_local(spot)
-		var half: Vector2 = item.half
-		if absf(point.x) <= half.x and absf(point.y + 0.13) <= half.y:
+		var local_origin := node.to_local(origin)
+		var local_direction := node.to_local(origin + direction) - local_origin
+		if REWARD_HITBOX.intersects_ray(local_origin, local_direction) != null:
 			return i
 	return -1
 
@@ -386,6 +409,8 @@ func _plaque_at(origin: Vector3, direction: Vector3) -> int:
 func handle_input(event: InputEvent) -> bool:
 	if mode in ["shop", "settings"]:
 		if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+			if mode == "shop" and _rolling_unlock:
+				return true
 			show_menu(_notice)
 			return true
 		return false
@@ -456,6 +481,8 @@ func _new_page(title: String) -> VBoxContainer:
 
 func _open_shop() -> void:
 	mode = "shop"
+	_rolling_unlock = false
+	_catalog_entries.clear()
 	_show_page(Color(0.033, 0.022, 0.018, 0.81))
 	_page.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
 	_page.gui_input.connect(_catalog_background_input)
@@ -469,11 +496,48 @@ func _open_shop() -> void:
 	var catalog := VBoxContainer.new()
 	catalog.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	catalog.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	catalog.add_theme_constant_override("separation", CATALOG_SECTION_GAP)
+	catalog.add_theme_constant_override("separation", 16)
 	_catalog_scroll.add_child(catalog)
-	_add_catalog_items(catalog, Profile.ABILITIES, false)
-	_add_catalog_items(catalog, Profile.POTIONS, true)
+
+	var header := VBoxContainer.new()
+	header.alignment = BoxContainer.ALIGNMENT_CENTER
+	header.add_theme_constant_override("separation", 8)
+	catalog.add_child(header)
+
+	_catalog_status = _text(header, "", 19, GOLD)
+	_catalog_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_catalog_status.add_theme_font_override("font", CASE_FONT)
+
+	var btn_wrap := CenterContainer.new()
+	header.add_child(btn_wrap)
+	_catalog_unlock_btn = _button(btn_wrap, "Открыть случайную шашку", _trigger_random_unlock)
+	_catalog_unlock_btn.custom_minimum_size = Vector2(260, 40)
+
+	_add_catalog_items(catalog, Profile.ABILITIES)
+
+	_catalog_detail = _text(catalog, "Наведи на открытую шашку, чтобы прочитать её способность.", 14, WARM_WHITE)
+	_catalog_detail.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_catalog_detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_catalog_detail.add_theme_font_override("font", CASE_FONT)
+
+	_refresh_catalog_header()
 	_layout_catalog()
+
+
+func _refresh_catalog_header() -> void:
+	if not is_instance_valid(_catalog_status) or not is_instance_valid(_catalog_unlock_btn):
+		return
+	var locked := profile.locked_abilities()
+	if locked.is_empty():
+		_catalog_status.text = "Все шашки открыты!"
+		_catalog_unlock_btn.hide()
+		return
+	_catalog_unlock_btn.show()
+	_catalog_unlock_btn.disabled = _rolling_unlock or profile.unlock_tokens <= 0
+	if profile.unlock_tokens > 0:
+		_catalog_status.text = "Доступно случайных открытий: %d" % profile.unlock_tokens
+	else:
+		_catalog_status.text = "Заверши забег, чтобы открыть случайную шашку"
 
 
 func _layout_catalog() -> void:
@@ -490,20 +554,20 @@ func _layout_catalog() -> void:
 	var stride := CATALOG_ITEM_SIZE.x + CATALOG_ITEM_GAP
 	var columns := maxi(1, floori((width + CATALOG_ITEM_GAP) / stride))
 	var checker_rows := ceili(float(Profile.ABILITIES.size()) / columns)
-	var potion_rows := ceili(float(Profile.POTIONS.size()) / columns)
-	var rows := checker_rows + potion_rows
-	var height := rows * CATALOG_ITEM_SIZE.y + (rows - 2) * CATALOG_ITEM_GAP + CATALOG_SECTION_GAP
-	_catalog_scroll.custom_minimum_size = Vector2(width, minf(height, maxf(area.y - 52.0, 64.0)))
+	var height := checker_rows * CATALOG_ITEM_SIZE.y + maxi(0, checker_rows - 1) * CATALOG_ITEM_GAP + 146.0
+	_catalog_scroll.custom_minimum_size = Vector2(width, minf(height, maxf(area.y - 40.0, 64.0)))
 
 
 func _catalog_background_input(event: InputEvent) -> void:
+	if _rolling_unlock:
+		return
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		if not _catalog_scroll.get_rect().has_point(event.position):
 			_page.accept_event()
 			show_menu(_notice)
 
 
-func _add_catalog_items(parent: VBoxContainer, items: Dictionary, potion: bool) -> void:
+func _add_catalog_items(parent: VBoxContainer, items: Dictionary) -> void:
 	var row := HFlowContainer.new()
 	row.alignment = FlowContainer.ALIGNMENT_CENTER
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -525,7 +589,7 @@ func _add_catalog_items(parent: VBoxContainer, items: Dictionary, potion: bool) 
 		content.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 		var icon := CatalogIcon.new()
-		icon.potion = potion
+		icon.potion = false
 		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		icon.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		content.add_child(icon)
@@ -537,28 +601,34 @@ func _add_catalog_items(parent: VBoxContainer, items: Dictionary, potion: bool) 
 		caption.add_theme_color_override("font_outline_color", Color("170f0c"))
 		caption.add_theme_constant_override("outline_size", 5)
 
-		_write_catalog_caption(effect, potion, button, caption)
-		if profile.is_unlocked(effect, potion):
+		var unlocked := profile.is_unlocked(effect, false)
+		var entry := {"effect": effect, "button": button, "icon": icon, "caption": caption, "revealed": unlocked}
+		_catalog_entries.append(entry)
+		_write_catalog_caption(effect, button, caption)
+		if unlocked:
 			icon.show_item(effect)
 		var highlight := func() -> void:
-			icon.highlighted = button.is_hovered() or button.has_focus()
+			if _rolling_unlock:
+				return
+			var active := button.is_hovered() or button.has_focus()
+			icon.highlighted = active
+			if active and is_instance_valid(_catalog_detail):
+				if entry.revealed:
+					_catalog_detail.text = "%s — %s" % [Checker.ICON_NAMES[effect], Checker.ICON_DETAILS[effect]]
+				else:
+					_catalog_detail.text = "Закрытая шашка · Открой случайно после забега."
 		button.mouse_entered.connect(highlight)
 		button.mouse_exited.connect(highlight)
 		button.focus_entered.connect(highlight)
 		button.focus_exited.connect(highlight)
-		button.pressed.connect(_open_catalog_item.bind(effect, potion, button, icon, caption))
+		button.pressed.connect(_open_catalog_item.bind(entry))
 
 
-func _write_catalog_caption(effect: int, potion: bool, button: Button, caption: Label) -> void:
-	var unlocked := profile.is_unlocked(effect, potion)
-	var title: String
-	if unlocked:
-		title = Profile.POTIONS[effect].name if potion else Checker.ICON_NAMES[effect]
-	else:
-		title = "%d монет" % profile.cost(effect, potion)
+func _write_catalog_caption(effect: int, button: Button, caption: Label) -> void:
+	var unlocked := profile.is_unlocked(effect, false)
+	var title: String = Checker.ICON_NAMES[effect] if unlocked else "???"
 	_set_catalog_caption(caption, title, WARM_WHITE if unlocked else GOLD)
-	var locked_name := "Закрытое зелье" if potion else "Закрытая шашка"
-	button.accessibility_name = title if unlocked else "%s, %s" % [locked_name, title]
+	button.accessibility_name = title if unlocked else "Закрытая шашка"
 	button.mouse_default_cursor_shape = Control.CURSOR_ARROW if unlocked else Control.CURSOR_POINTING_HAND
 
 
@@ -571,23 +641,80 @@ func _set_catalog_caption(caption: Label, title: String, color: Color) -> void:
 	caption.text = title
 
 
-func _open_catalog_item(effect: int, potion: bool, button: Button, icon: CatalogIcon, caption: Label) -> void:
-	if profile.is_unlocked(effect, potion):
+func _open_catalog_item(entry: Dictionary) -> void:
+	if _rolling_unlock or entry.revealed:
 		return
-	var result := profile.buy(effect, potion)
-	if result != OK:
-		var message := "Мало монет" if result == ERR_UNAVAILABLE else "Ошибка покупки"
-		if caption.text != message:
-			_set_catalog_caption(caption, message, WARM_WHITE)
-			var feedback := caption.create_tween()
-			feedback.tween_interval(0.95)
-			feedback.tween_callback(_write_catalog_caption.bind(effect, potion, button, caption))
+	if profile.unlock_tokens > 0:
+		_trigger_random_unlock()
+		return
+	var caption: Label = entry.caption
+	var button: Button = entry.button
+	var effect: int = entry.effect
+	if caption.text != "Нужен забег":
+		_set_catalog_caption(caption, "Нужен забег", WARM_WHITE)
+		var feedback := caption.create_tween()
+		feedback.tween_interval(0.95)
+		feedback.tween_callback(_write_catalog_caption.bind(effect, button, caption))
+
+
+func _trigger_random_unlock() -> void:
+	if _rolling_unlock or profile.unlock_tokens <= 0:
+		return
+	var candidates: Array[Dictionary] = []
+	for entry in _catalog_entries:
+		if not entry.revealed:
+			candidates.append(entry)
+	var unlocked := profile.unlock_random_ability(_shop_rng)
+	if unlocked < 0:
+		_refresh_catalog_header()
 		return
 
+	_rolling_unlock = true
+	_refresh_catalog_header()
+	var target_entry: Dictionary = {}
+	for entry in _catalog_entries:
+		(entry.icon as CatalogIcon).highlighted = false
+		if entry.effect == unlocked:
+			target_entry = entry
+
+	if candidates.size() > 1:
+		var steps := 10
+		var last_idx := -1
+		for step in steps:
+			if mode != "shop" or not is_instance_valid(_page):
+				_rolling_unlock = false
+				return
+			var idx := _shop_rng.randi_range(0, candidates.size() - 1)
+			if idx == last_idx:
+				idx = (idx + 1) % candidates.size()
+			last_idx = idx
+			for c in candidates:
+				(c.icon as CatalogIcon).highlighted = false
+			(candidates[idx].icon as CatalogIcon).highlighted = true
+			await get_tree().create_timer(lerpf(0.055, 0.16, float(step) / float(steps - 1))).timeout
+
+	if mode != "shop" or not is_instance_valid(_page) or target_entry.is_empty():
+		_rolling_unlock = false
+		return
+
+	for c in candidates:
+		(c.icon as CatalogIcon).highlighted = false
+	var icon: CatalogIcon = target_entry.icon
+	var caption: Label = target_entry.caption
+	var button: Button = target_entry.button
+	icon.highlighted = true
+	target_entry.revealed = true
 	caption.modulate.a = 0.0
-	await icon.animate_open(effect).finished
-	_write_catalog_caption(effect, potion, button, caption)
-	caption.create_tween().tween_property(caption, "modulate:a", 1.0, 0.14)
+	await icon.animate_open(unlocked).finished
+	if mode != "shop" or not is_instance_valid(caption):
+		_rolling_unlock = false
+		return
+	_write_catalog_caption(unlocked, button, caption)
+	caption.create_tween().tween_property(caption, "modulate:a", 1.0, 0.16)
+	if is_instance_valid(_catalog_detail):
+		_catalog_detail.text = "Открыта шашка: %s — %s" % [Checker.ICON_NAMES[unlocked], Checker.ICON_DETAILS[unlocked]]
+	_rolling_unlock = false
+	_refresh_catalog_header()
 
 
 func _open_settings() -> void:

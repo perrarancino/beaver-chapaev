@@ -37,7 +37,8 @@ class Slide:
 
 
 func choose(beaver: Beaver, board: Node3D, rails: Rails, zones: Zones, pieces: Array[Checker],
-		impulse: float, difficulty: Difficulty, completed_turns: int, rng: RandomNumberGenerator, elite := false) -> Shot:
+		impulse: float, ai_skill: float, completed_turns: int, rng: RandomNumberGenerator,
+		elite := false, sniper_target: Checker = null) -> Shot:
 	var active: Array[Checker] = []
 	var rivals: Array[Checker] = []
 	var obstacles: Dictionary[Checker, Vector3] = {}
@@ -52,17 +53,18 @@ func choose(beaver: Beaver, board: Node3D, rails: Rails, zones: Zones, pieces: A
 	if rivals.is_empty():
 		return null
 
+	var skill := clampf(ai_skill, 0.0, 1.0)
 	var best := Shot.new()
 	var board_basis := board.global_basis
 	var deadline := Time.get_ticks_usec() + THINK_SLICE_USEC
-	var training := difficulty == Difficulty.TRAINING
+	var training := skill < 0.20
 	var aims := [0.0] if training else AIM_OFFSETS
 	var powers := TRAINING_POWER_STEPS if training else POWER_STEPS
-	var max_strength := _strength_limit(difficulty, elite)
-	var bank_directions: int = BANK_DIRECTIONS[difficulty]
+	var max_strength := _strength_limit(skill, elite)
+	var bank_directions := 0 if skill < 0.25 else (8 if skill < 0.60 else 14)
 	var strength_cost := 0.02 if elite else 0.045
 	for piece in active:
-		if piece.side == 0:
+		if piece.side == 0 or piece.is_frozen():
 			continue
 		var origin := _flat(piece.position)
 		var headings := PackedVector3Array()
@@ -98,7 +100,7 @@ func choose(beaver: Beaver, board: Node3D, rails: Rails, zones: Zones, pieces: A
 				var strength := max_strength * fraction
 				var speed := strength * impulse * piece.shot_multiplier() / piece.mass
 				var result := _slide(piece, origin, direction * speed, rails, zones, obstacles)
-				var score := _score_shot(piece, result, rails, zones, obstacles, completed_turns, not training)
+				var score := _score_shot(piece, result, rails, zones, obstacles, completed_turns, not training, sniper_target)
 				score -= 0.048 * setup.cost + strength_cost * strength
 				if score > best.score:
 					best.score = score
@@ -108,23 +110,26 @@ func choose(beaver: Beaver, board: Node3D, rails: Rails, zones: Zones, pieces: A
 					best.strength = strength
 	if best.piece == null:
 		return null
-	_apply_inaccuracy(best, beaver, difficulty, rng, elite)
+	_apply_inaccuracy(best, beaver, skill, rng, elite)
 	return best
 
 
-func _strength_limit(difficulty: Difficulty, elite: bool) -> float:
-	return STRENGTH_LIMIT[difficulty] * (1.07 if elite else 1.0)
+func _strength_limit(skill: float, elite: bool) -> float:
+	return lerpf(1.88, 2.52, skill) * (1.04 if elite else 1.0)
 
 
-func _apply_inaccuracy(shot: Shot, beaver: Beaver, difficulty: Difficulty, rng: RandomNumberGenerator,
+func _apply_inaccuracy(shot: Shot, beaver: Beaver, skill: float, rng: RandomNumberGenerator,
 		elite: bool) -> void:
-	# Perturb the chosen shot so the evaluation cannot compensate for an aiming mistake.
-	var angle_error: float = AIM_ERROR_DEGREES[difficulty]
-	var power_error: float = POWER_ERROR[difficulty]
+	# Perturb the chosen shot so higher difficulty stays sharp yet playable.
+	var angle_error := lerpf(15.5, 3.0, skill)
+	var power_error := lerpf(0.18, 0.05, skill)
+	if shot.piece.ability == Checker.Icon.SNIPER:
+		angle_error *= 0.25
+		power_error *= 0.40
 	var angle := angle_error * rng.randf_range(-1.0, 1.0)
-	if elite and rng.randf() < 0.18:
-		angle += rng.randf_range(5.5, 10.0) * (-1.0 if angle < 0.0 else 1.0)
-		power_error = 0.14
+	if (elite or skill >= 0.65) and rng.randf() < 0.14:
+		angle += rng.randf_range(4.5, 8.5) * (-1.0 if angle < 0.0 else 1.0)
+		power_error = maxf(power_error, 0.11)
 	for fraction: float in [1.0, 0.5]:
 		var direction := shot.direction.rotated(Vector3.UP, deg_to_rad(angle * fraction))
 		var setup := beaver.shot_setup(shot.piece.global_position, direction, shot.piece.size_scale)
@@ -133,7 +138,7 @@ func _apply_inaccuracy(shot: Shot, beaver: Beaver, difficulty: Difficulty, rng: 
 			shot.setup = setup
 			break
 	shot.strength *= 1.0 + rng.randf_range(-power_error, power_error)
-	shot.strength = minf(shot.strength, _strength_limit(difficulty, elite))
+	shot.strength = minf(shot.strength, _strength_limit(skill, elite))
 
 
 func _slide(piece: Checker, origin: Vector3, initial_velocity: Vector3, rails: Rails, zones: Zones,
@@ -151,22 +156,14 @@ func _slide(piece: Checker, origin: Vector3, initial_velocity: Vector3, rails: R
 	result.position = origin
 	result.velocity = initial_velocity
 	result.target = null
-	var hovering := piece.hovering and origin.length() > Rails.TABLE_RADIUS
 	for segment in 8:
 		var speed := result.velocity.length()
 		if speed < MIN_IMPACT_SPEED:
 			break
 		var direction := result.velocity / speed
 		var travel := Checker.slide_distance(speed, result.drag, result.friction)
-		var entry := INF
-		var edge := INF
-		if hovering:
-			entry = Checker.sweep_disc(-origin, direction, Rails.TABLE_RADIUS)
-			if entry < INF:
-				entry += 0.015
-		else:
-			edge = _edge_distance(origin, direction)
-		var distance := minf(travel, minf(edge, entry))
+		var edge := _edge_distance(origin, direction)
+		var distance := minf(travel, edge)
 		var target: Checker
 		for other in obstacles:
 			if other == piece or other == ignore:
@@ -175,7 +172,7 @@ func _slide(piece: Checker, origin: Vector3, initial_velocity: Vector3, rails: R
 			if intersection < distance:
 				distance = intersection
 				target = other
-		var rail := rails.trace(origin, direction, distance, result.radius) if not hovering else null
+		var rail := rails.trace(origin, direction, distance, result.radius)
 		if rail != null:
 			distance = rail.distance
 			target = null
@@ -187,7 +184,7 @@ func _slide(piece: Checker, origin: Vector3, initial_velocity: Vector3, rails: R
 			distance *= fraction
 		origin += direction * distance
 		result.position = origin
-		if zone == null and target == null and rail == null and distance < entry:
+		if zone == null and target == null and rail == null:
 			result.exited = edge <= travel
 			break
 
@@ -200,9 +197,8 @@ func _slide(piece: Checker, origin: Vector3, initial_velocity: Vector3, rails: R
 					break
 				Zones.Kind.SPEED: result.velocity *= Zones.SPEED_MULTIPLIER
 				Zones.Kind.POWER:
-					if piece.ability == Checker.Icon.SNOWFLAKE:
-						result.drag = 0.04 / Zones.POWER_MULTIPLIER
-						result.friction = Checker.ICE_FRICTION * Checker.SLIDE_GRAVITY / Zones.POWER_MULTIPLIER
+					if piece.ability == Checker.Icon.SNIPER:
+						result.drag = Checker.SNIPER_DAMP / Zones.POWER_MULTIPLIER
 					elif piece.ability == Checker.Icon.ARMORED:
 						result.mass = Checker.ARMORED_MASS * Zones.POWER_MULTIPLIER
 				Zones.Kind.SHRINK:
@@ -217,15 +213,15 @@ func _slide(piece: Checker, origin: Vector3, initial_velocity: Vector3, rails: R
 		elif rail != null:
 			if result.velocity.dot(rail.normal) <= 0.025:
 				break
-			result.velocity = Rails.reflected_velocity(result.velocity, rail.normal, result.rail_boost)
+			var boost := result.rail_boost or piece.ability == Checker.Icon.RUBBER
+			result.velocity = Rails.reflected_velocity(result.velocity, rail.normal, boost)
 			result.rail_boost = false
 			origin -= rail.normal * 0.006
-		hovering = hovering and origin.length() > Rails.TABLE_RADIUS
 	return result
 
 
 func _score_shot(piece: Checker, shot: Slide, rails: Rails, zones: Zones, obstacles: Dictionary[Checker, Vector3],
-		completed_turns: int, predict_follow_up: bool) -> float:
+		completed_turns: int, predict_follow_up: bool, sniper_target: Checker = null) -> float:
 	var target := shot.target
 	if target == null:
 		return _position_score(piece, shot, completed_turns)
@@ -238,9 +234,14 @@ func _score_shot(piece: Checker, shot: Slide, rails: Rails, zones: Zones, obstac
 		return contact_score + _position_score(piece, shot, completed_turns)
 	var launched := shot.velocity
 	var transferred := Vector3.ZERO
-	if piece.is_intangible():
+	if piece.ability == Checker.Icon.GHOST or piece.is_intangible():
 		transferred = shot.velocity * ((piece.zone_power - 1.0) * 0.85)
-		contact_score *= 0.20
+		contact_score *= 0.55
+	elif target.is_immovable():
+		var restitution := minf(piece.contact_material.bounce + target.contact_material.bounce, 1.0)
+		launched -= normal * impact * (1.0 + restitution)
+		transferred = Vector3.ZERO
+		contact_score *= 0.35
 	else:
 		var bounce := piece.contact_material.bounce + target.contact_material.bounce
 		var momentum := impact * (1.0 + bounce) / (shot.mass + target.mass)
@@ -248,35 +249,41 @@ func _score_shot(piece: Checker, shot: Slide, rails: Rails, zones: Zones, obstac
 		transferred = normal * momentum * shot.mass
 		if piece.glued or target.glued:
 			transferred *= 0.65
-		elif piece.ability == Checker.Icon.STICKY or target.ability == Checker.Icon.STICKY:
+		elif rival and (piece.ability == Checker.Icon.STICKY or target.ability == Checker.Icon.STICKY):
 			launched = shot.velocity * shot.mass / (shot.mass + target.mass)
 			transferred = launched
 
 	var striker_end := _slide(piece, shot.position, launched, rails, zones, obstacles, target, shot)
 	var target_end := _slide(target, center, transferred, rails, zones, obstacles, piece)
-	if rival and target.ability == Checker.Icon.EXPLOSIVE and not target.exploded:
-		contact_score -= 0.48 if striker_end.position.distance_squared_to(target_end.position) < 0.85 else 0.18
+	if rival and piece.ability == Checker.Icon.SNOWFLAKE and not target.is_frozen():
+		contact_score += 0.65
+	if rival and piece.ability == Checker.Icon.SNIPER and is_instance_valid(sniper_target):
+		if target == sniper_target and target_end.exited:
+			contact_score += 4.0
+		elif target != sniper_target and target_end.exited:
+			contact_score -= 1.2
+	if rival and target.ability == Checker.Icon.EXPLOSIVE and not target.exploded and target.blast_cooldown <= 0:
+		contact_score -= 0.32 if striker_end.position.distance_squared_to(target_end.position) < 0.85 else 0.12
 	if rival and target.ability == Checker.Icon.LIGHTNING:
 		contact_score -= 0.20
+	if rival and target.can_trigger_float():
+		contact_score -= 8.0 if target_end.exited else 0.45
 	return contact_score + _position_score(piece, striker_end, completed_turns) + _position_score(target, target_end, completed_turns)
 
 
-func _position_score(piece: Checker, result: Slide, completed_turns: int) -> float:
+func _position_score(piece: Checker, result: Slide, _completed_turns: int) -> float:
 	var ally := piece.side == 1
 	var landing := result.position.length()
-	var was_hovering := piece.hovering and piece.hover_started_turn < completed_turns
-	var lost := result.exited or (was_hovering and landing >= Rails.TABLE_RADIUS - 0.025)
-	if lost:
-		var can_hover := piece.ability == Checker.Icon.FLOATING and not piece.float_used
+	if result.exited:
 		if ally:
-			return -3.0 if can_hover else -10.0
-		return 3.3 if can_hover else 8.0
+			return -10.0
+		return 8.0
 	if result.teleported:
 		return -0.68 if ally else -0.15
 	var start := _flat(piece.position).length()
 	var rim_change := smoothstep(1.65, Rails.TABLE_RADIUS, landing) - smoothstep(1.65, Rails.TABLE_RADIUS, start)
 	if ally:
-		return (4.8 if was_hovering else 0.0) - 1.4 * rim_change + 0.16 * (start - landing)
+		return -1.4 * rim_change + 0.16 * (start - landing)
 	return 1.8 * rim_change + 0.24 * (landing - start)
 
 

@@ -2,7 +2,6 @@ extends RefCounted
 
 const Zones := preload("res://board_zones.gd")
 const SAVE_PATH := "user://checker_unlocks.cfg"
-const WIN_COINS := [20, 35, 55]
 
 const ABILITIES := {
 	Checker.Icon.NONE: 0,
@@ -27,6 +26,7 @@ const POTIONS := {
 }
 
 var coins := 0
+var unlock_tokens := 0
 var owned_abilities: Array[int] = []
 var owned_potions: Array[int] = []
 var save_path := SAVE_PATH
@@ -37,6 +37,7 @@ func load_progress() -> void:
 	if config.load(save_path) != OK:
 		return
 	coins = maxi(0, int(config.get_value("player", "coins", 0)))
+	unlock_tokens = maxi(0, int(config.get_value("player", "unlock_tokens", 0)))
 	owned_abilities = _read_owned(config.get_value("player", "abilities", []), ABILITIES)
 	owned_potions = _read_owned(config.get_value("player", "potions", []), POTIONS)
 
@@ -53,13 +54,50 @@ func _read_owned(values: Variant, catalog: Dictionary) -> Array[int]:
 func save_progress() -> Error:
 	var config := ConfigFile.new()
 	config.set_value("player", "coins", coins)
+	config.set_value("player", "unlock_tokens", unlock_tokens)
 	config.set_value("player", "abilities", owned_abilities)
 	config.set_value("player", "potions", owned_potions)
 	return config.save(save_path)
 
 
-func reward_for_win(opponent_index: int, elite: bool) -> int:
-	var earned: int = WIN_COINS[opponent_index] * (2 if elite else 1)
+func locked_abilities() -> Array[int]:
+	var locked: Array[int] = []
+	for effect: int in ABILITIES:
+		if effect != Checker.Icon.NONE and not is_unlocked(effect, false):
+			locked.append(effect)
+	return locked
+
+
+func grant_run_unlock() -> bool:
+	if locked_abilities().is_empty():
+		return false
+	unlock_tokens += 1
+	var result := save_progress()
+	if result != OK:
+		push_warning("Не удалось сохранить награду за забег: %s" % error_string(result))
+	return true
+
+
+func unlock_random_ability(rng: RandomNumberGenerator) -> int:
+	if unlock_tokens <= 0:
+		return -1
+	var locked := locked_abilities()
+	if locked.is_empty():
+		return -1
+	var chosen: int = locked[rng.randi_range(0, locked.size() - 1)]
+	owned_abilities.append(chosen)
+	unlock_tokens -= 1
+	var result := save_progress()
+	if result != OK:
+		owned_abilities.pop_back()
+		unlock_tokens += 1
+		push_warning("Не удалось сохранить открытую шашку: %s" % error_string(result))
+		return -1
+	return chosen
+
+
+func reward_for_win(stage: int) -> int:
+	var earned := 15 + stage * 5
 	coins += earned
 	var result := save_progress()
 	if result != OK:

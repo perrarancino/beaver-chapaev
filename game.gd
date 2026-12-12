@@ -2,6 +2,9 @@ extends Node3D
 
 const Beaver := preload("res://beaver.gd")
 const Run := preload("res://checker_run.gd")
+const Scoring := preload("res://checker_scoring.gd")
+const RunMap := preload("res://checker_map.gd")
+const DefeatScreen := preload("res://defeat_screen.gd")
 const MatchHud := preload("res://checker_match_hud.gd")
 const ShotPlanner := preload("res://checker_shot_planner.gd")
 const Trajectory := preload("res://checker_trajectory.gd")
@@ -27,6 +30,7 @@ const MUSIC_TRACKS: Array[String] = [
 	"res://assets/music/tainaya_zasada.mp3",
 ]
 const TABLE_TOP := 0.003
+const BLINK_MATERIAL := preload("res://blink_eye_material.tres")
 const BOARD_TOP := TABLE_TOP
 const TABLE_RADIUS := Rails.TABLE_RADIUS
 const FLOOR_Y := -2.1
@@ -38,6 +42,11 @@ const CAMERA_SCROLL_SPEED := 11.0
 const BOARD_ROTATION_SPEED := 0.006
 const OPENING_VIEW := 0.27
 const TABLE_FOV := 56.0
+const REWARD_CASE_SCENE := preload("res://assets/props/reward_case.glb")
+const REWARD_CASE_POSITION := Vector3(0.0, TABLE_TOP, -0.35)
+const REWARD_CASE_ROTATION := Vector3.ZERO
+const REWARD_CASE_SCALE := 1.0
+const REWARD_CASE_OPEN_ANGLE := -1.68
 const WEB_OPENING_SAMPLES := 24
 const PUDDLE_CLEARANCE := 0.58
 const PURCHASED_RAIL_SLOTS := [1, 2]
@@ -45,10 +54,10 @@ const FORMATION := [
 	Vector2(-1.34, 0.52), Vector2(-0.66, 0.62), Vector2(0.0, 0.78),
 	Vector2(0.66, 0.62), Vector2(1.34, 0.52),
 ]
-const OPPONENTS := [Beaver.Opponent.ORIGINAL, Beaver.Opponent.BLUE, Beaver.Opponent.CHEF]
-const OPPONENT_DIFFICULTIES := [
-	ShotPlanner.Difficulty.TRAINING, ShotPlanner.Difficulty.STANDARD, ShotPlanner.Difficulty.EXPERT,
-]
+const OPPONENTS := {
+	Run.Rival.ORIGINAL: Beaver.Opponent.ORIGINAL, Run.Rival.BLUE: Beaver.Opponent.BLUE,
+	Run.Rival.CHEF: Beaver.Opponent.CHEF, Run.Rival.BOSS: Beaver.Opponent.BOSS,
+}
 const ELITE_ROOM_COLORS := [Color("ff5750"), Color("ff363a"), Color("ff5140"), Color("ed4b66")]
 const BOARD_CAMERA_POSITION := Vector3(0.0, 4.35, 4.45)
 const FLOAT_HEIGHT := 0.27
@@ -62,15 +71,27 @@ const MAX_PULL_STRENGTH := 2.8
 const NOSE_HIT_RADII := Vector2(0.38, 0.23)
 var pieces: Array[Checker] = []
 var run := Run.new()
+var scoring := Scoring.new()
+var run_map := RunMap.new()
 var profile := Profile.new()
 var presentation := Presentation.new()
+var map_tooltip: PanelContainer
+var map_tooltip_title: Label
+var map_tooltip_detail: Label
+var relic_banner: PanelContainer
+var relic_banner_label: Label
 
 
 var shot_knockouts: Array[bool] = [false, false]
-var scored_hits: Array[Checker] = []
 var contacts: Array[Array] = []
 var links: Array[Dictionary] = []
 var lightning: Array[Dictionary] = []
+var active_striker: Checker
+var _shot_clock := 0.0
+var sniper_launch_dir := Vector3.ZERO
+var sniper_targets: Array[Checker] = [null, null]
+var sniper_reticle: Node3D
+var _sniper_reticle_clock := 0.0
 var selected: Checker
 var aiming := false
 var drag_start := Vector2.ZERO
@@ -98,15 +119,17 @@ var hearth_camera_transform: Transform3D
 var hearth_fov: float
 var opening_round_prepared := false
 var cursor_camera_offset := Vector2.ZERO
-var blink_top: ColorRect
-var blink_bottom: ColorRect
+var blink_eye: ColorRect
 var placement_hint: Label
 var placement_marker: MeshInstance3D
 var placement_material: StandardMaterial3D
 var pending_reward: Dictionary
 var reward_choices: Array[Dictionary] = []
 var reward_note := ""
-var reward_advances := false
+var defeat_notice := ""
+var intro_played := false
+var reward_case: Node3D
+var reward_case_lid: Node3D
 var debug_stage_requested := 0
 var debug_run := false
 var normal_room_colors: Array[Color] = []
@@ -162,6 +185,8 @@ var music_failures := 0
 @onready var elite_fire: Node3D = $Izba/EliteFire
 @onready var lodge_window: MeshInstance3D = $Izba/WinterLodge/Izba/WinterWindow/SnowyPines
 @onready var normal_window_override := lodge_window.material_override
+@onready var defeat_screen: DefeatScreen = $DefeatScreen
+@onready var forest_intro: Node3D = $ForestIntro
 
 func _ready() -> void:
 	rng.randomize()
@@ -186,6 +211,7 @@ func _ready() -> void:
 	hearth_camera_transform = Transform3D(Basis.IDENTITY,
 		hearth + Vector3(-0.20, 0.58, 3.25)).looking_at(hearth + Vector3(0.47, 0.205, 0.0))
 	profile.load_progress()
+	scoring.setup(run, _on_score_awarded)
 	if OS.has_feature("web"):
 		# Camera-mounted props have their own lights, including the moving firelight.
 		for lamp: Light3D in find_children("*", "Light3D", true, false):
@@ -194,6 +220,7 @@ func _ready() -> void:
 	presentation.setup(camera, profile, $Izba/Hearth/Firelight)
 	presentation.play_requested.connect(_start_run)
 	presentation.reward_selected.connect(_choose_reward)
+	defeat_screen.return_requested.connect(_on_defeat_return)
 	if OS.has_feature("web"):
 		# The room still receives shadows from the board, pieces and beaver.
 		for mesh: MeshInstance3D in $Izba.find_children("*", "MeshInstance3D", true, false):
@@ -211,6 +238,13 @@ func _ready() -> void:
 	board_pivot.add_child(zones)
 	board_pivot.add_child(strike_effects)
 	board_pivot.add_child(blast_effects)
+	_build_sniper_reticle()
+	run_map.name = &"RunMap"
+	run_map.hide()
+	board_pivot.add_child(run_map)
+	run_map.node_selected.connect(_on_map_node_selected)
+	run_map.node_hovered.connect(_on_map_node_hovered)
+	run_map.token_landed.connect(_on_map_token_landed)
 	get_window().focus_exited.connect(_end_player_drag)
 	_build_placement_marker()
 	if OS.has_feature("web"):
@@ -329,7 +363,7 @@ func _build_ui() -> void:
 	placement_hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	placement_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	placement_hint.hide()
-	round_title = _label(root, "", 68, Color("ffdb9c"))
+	round_title = _label(root, "", 50, Color("ffdb9c"))
 	round_title.name = &"RoundTitle"
 	round_title.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	round_title.anchor_bottom = 0.84
@@ -339,60 +373,108 @@ func _build_ui() -> void:
 	round_title.add_theme_constant_override("outline_size", 12)
 	round_title.resized.connect(func() -> void: round_title.pivot_offset = round_title.size * 0.5)
 	round_title.hide()
+	_build_map_tooltip(root)
+	_build_relic_banner(root)
 	var eyelids := CanvasLayer.new()
 	eyelids.layer = 12
 	add_child(eyelids)
-	blink_top = _eyelid(eyelids, false)
-	blink_bottom = _eyelid(eyelids, true)
+	blink_eye = ColorRect.new()
+	blink_eye.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	blink_eye.material = BLINK_MATERIAL
+	eyelids.add_child(blink_eye)
+	blink_eye.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	blink_eye.hide()
 
 
-func _eyelid(layer: CanvasLayer, bottom: bool) -> ColorRect:
-	var lid := ColorRect.new()
-	lid.color = Color("100b09")
-	lid.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	layer.add_child(lid)
-	lid.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE if bottom else Control.PRESET_TOP_WIDE)
-	return lid
+func _build_map_tooltip(root: Control) -> void:
+	map_tooltip = PanelContainer.new()
+	map_tooltip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	map_tooltip.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
+	map_tooltip.offset_left = -260
+	map_tooltip.offset_right = 260
+	map_tooltip.offset_top = 14
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color("211711ee")
+	style.border_color = Color("966638")
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(8)
+	style.content_margin_left = 18.0
+	style.content_margin_right = 18.0
+	style.content_margin_top = 10.0
+	style.content_margin_bottom = 12.0
+	map_tooltip.add_theme_stylebox_override("panel", style)
+	var col := VBoxContainer.new()
+	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_theme_constant_override("separation", 4)
+	map_tooltip.add_child(col)
+	map_tooltip_title = _label(col, "", 20, Color("efbd7b"))
+	map_tooltip_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	map_tooltip_title.add_theme_font_override("font", Presentation.CASE_FONT)
+	map_tooltip_detail = _label(col, "", 14, Color("ffead0"))
+	map_tooltip_detail.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	map_tooltip_detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	map_tooltip_detail.add_theme_font_override("font", Presentation.CASE_FONT)
+	map_tooltip.hide()
+	root.add_child(map_tooltip)
+
+
+func _build_relic_banner(root: Control) -> void:
+	relic_banner = PanelContainer.new()
+	relic_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	relic_banner.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	relic_banner.offset_left = -220
+	relic_banner.offset_right = 220
+	relic_banner.offset_top = -52
+	relic_banner.offset_bottom = 52
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color("281a11f2")
+	style.border_color = Color("ffd068")
+	style.set_border_width_all(2)
+	style.set_corner_radius_all(10)
+	style.content_margin_left = 24.0
+	style.content_margin_right = 24.0
+	style.content_margin_top = 18.0
+	style.content_margin_bottom = 18.0
+	relic_banner.add_theme_stylebox_override("panel", style)
+	relic_banner_label = _label(relic_banner, "Вам дался релик!", 30, Color("ffd477"))
+	relic_banner_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	relic_banner_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	relic_banner_label.add_theme_font_override("font", Presentation.CASE_FONT)
+	relic_banner.hide()
+	root.add_child(relic_banner)
 
 
 func _set_blink(progress: float) -> void:
-	var height := ceilf(get_viewport().get_visible_rect().size.y * 0.5) * progress
-	blink_top.offset_bottom = height
-	blink_bottom.offset_top = -height
+	blink_eye.visible = progress > 0.001
+	(blink_eye.material as ShaderMaterial).set_shader_parameter("closed", clampf(progress, 0.0, 1.0))
 
 
 
-func _award(piece: Checker, origin: Vector3, knockout := false) -> void:
-	if phase != "moving" or piece.side == turn:
-		return
-	if not knockout:
-		if piece in scored_hits:
-			return
-		scored_hits.append(piece)
-	var points := run.award(turn, knockout)
-	if points == 0:
-		return
+
+func _on_score_awarded(award_side: int, points: int, origin: Vector3, tag := "", major := false) -> void:
 	match_hud.show_scores(run.scores, run.round_cap)
-	_show_score_popup(points, origin, knockout)
+	_show_score_popup(points, origin, major, award_side, tag)
 
 
-func _show_score_popup(points: int, origin: Vector3, knockout: bool) -> void:
-	var size := 38.0 if knockout else 32.0
-	var font_size := roundi(size * match_hud.readability_scale)
-	var side_color := MatchHud.PLAYER_COLOR if turn == 0 else MatchHud.BEAVER_COLOR
-	var popup := _label(score_popups, "+%d" % points, font_size,
-		side_color if knockout else side_color.lightened(0.37))
+func _show_score_popup(points: int, origin: Vector3, knockout: bool, award_side := -1, _tag := "") -> void:
+	var popup_side := turn if award_side < 0 else award_side
+	var base_size := 20.0 if knockout else 16.0
+	var font_size := roundi(base_size * match_hud.readability_scale)
+	var side_color := MatchHud.PLAYER_COLOR if popup_side == 0 else MatchHud.BEAVER_COLOR
+	var color := Color("ff5c57") if points < 0 else (side_color if knockout else side_color.lightened(0.37))
+	var label_text := ("+%d" % points) if points >= 0 else ("%d" % points)
+	var popup := _label(score_popups, label_text, font_size, color)
 	popup.reset_size()
 	popup.pivot_offset = popup.size * 0.5
 	popup.scale = Vector2.ONE * 0.6
 	var direction := -1.0 if score_popups.get_child_count() % 2 == 0 else 1.0
-	var drift := (popup.size.x * 0.67 + randf_range(12.0, 23.0)) * direction
-	popup.rotation_degrees = signf(drift) * 13.0
+	var drift := (popup.size.x * 0.45 + randf_range(8.0, 15.0)) * direction
+	popup.rotation_degrees = signf(drift) * 8.0
 	_position_score_popup(0.0, popup, origin, drift)
 	var tween := popup.create_tween().set_ignore_time_scale(true).set_parallel()
 	tween.tween_method(_position_score_popup.bind(popup, origin, drift), 0.0, 1.0, 0.82)
-	tween.tween_property(popup, "scale", Vector2.ONE * 1.18, 0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	tween.tween_property(popup, "scale", Vector2.ONE * 0.92, 0.22).set_delay(0.12).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tween.tween_property(popup, "scale", Vector2.ONE * 1.08, 0.10).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tween.tween_property(popup, "scale", Vector2.ONE * 0.95, 0.20).set_delay(0.10).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	tween.tween_property(popup, "rotation_degrees", 0.0, 0.38).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	tween.tween_property(popup, "modulate:a", 0.0, 0.34).set_delay(0.48).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 	tween.chain().tween_callback(popup.queue_free)
@@ -404,7 +486,7 @@ func _position_score_popup(progress: float, popup: Label, origin: Vector3, drift
 	if camera.is_position_behind(origin):
 		var camera_side := camera.global_basis.x.dot(origin - camera.global_position)
 		anchor = Vector2(0.0 if camera_side < 0.0 else area.x, area.y * 0.55)
-	var rise := (22.0 if drift < 0.0 else 14.0) + 76.0 * (1.0 - pow(1.0 - progress, 2.0))
+	var rise := (14.0 if drift < 0.0 else 10.0) + 48.0 * (1.0 - pow(1.0 - progress, 2.0))
 	rise *= match_hud.readability_scale
 	var spread := 1.26 - pow(1.0 - progress, 4.0)
 	var center := anchor + Vector2(drift * spread, -rise)
@@ -493,6 +575,10 @@ func _clear_score_popups() -> void:
 
 func _show_menu(notice: String) -> void:
 	phase = "menu"
+	run_map.deactivate()
+	run_map.hide()
+	map_tooltip.hide()
+	relic_banner.hide()
 	_set_elite_atmosphere(false)
 	cursor_camera_offset = Vector2.ZERO
 	camera.transform = hearth_camera_transform
@@ -509,17 +595,71 @@ func _start_run(debug_stage := 0) -> void:
 	debug_run = debug_stage != 0
 	_start_background_music()
 	presentation.leave_menu()
-	if debug_run or not opening_round_prepared:
-		_prepare_opening_round(maxi(1, debug_stage))
+	var formation := PackedVector3Array()
+	for point: Vector2 in FORMATION:
+		formation.append(Vector3(point.x, PIECE_Y, point.y))
+	run.start(formation, maxi(1, debug_stage))
+	run_map.generate(rng)
+	pending_reward = {}
+	reward_choices.clear()
+	board_pivot.rotation.y = 0.0
 	opening_round_prepared = false
-	beaver.show()
-	lilith.depart_hearth(1.06)
 	cursor_camera_offset = Vector2.ZERO
+
+	if debug_run:
+		_prepare_opening_round(maxi(1, debug_stage))
+		beaver.show()
+		lilith.depart_hearth(1.06)
+		var debug_flight := create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+		debug_flight.tween_property(camera, "transform", _table_camera_transform(), 1.12)
+		debug_flight.parallel().tween_property(camera, "fov", TABLE_FOV, 1.12)
+		await debug_flight.finished
+		_begin_round_play()
+		return
+
+	_clear_round()
+	beaver.hide()
+	_set_elite_atmosphere(false)
+	camera_view = 0.74
+	camera_view_target = 0.74
+	if not intro_played:
+		intro_played = true
+		await _play_forest_intro(true)
+		return
+	lilith.depart_hearth(1.06)
 	var flight := create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
 	flight.tween_property(camera, "transform", _table_camera_transform(), 1.12)
 	flight.parallel().tween_property(camera, "fov", TABLE_FOV, 1.12)
 	await flight.finished
-	_begin_round_play()
+	_show_map()
+
+
+func _play_forest_intro(open_map := false) -> void:
+	forest_intro.play()
+	await forest_intro.finished
+	# The screen is black: put the camera on the tabletop, then wake up and rise above the table.
+	var table := _table_camera_transform()
+	var tabletop := Transform3D(Basis.IDENTITY, Vector3(table.origin.x, TABLE_TOP + 0.22, table.origin.z)).looking_at(
+		Vector3(0.0, TABLE_TOP + 0.2, 0.0))
+	camera.transform = tabletop
+	camera.fov = TABLE_FOV
+	camera.make_current()
+	_set_blink(1.0)
+	forest_intro.stop()
+	lilith.depart_hearth(1.06)
+	var wake := create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	wake.tween_method(_set_blink, 1.0, 0.62, 0.9)
+	wake.tween_method(_set_blink, 0.62, 0.9, 0.4)
+	wake.tween_method(_set_blink, 0.9, 0.0, 0.9)
+	var rise := create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+	rise.tween_interval(0.5)
+	rise.tween_property(camera, "transform", table, 2.6)
+	await wake.finished
+	await rise.finished
+	if open_map:
+		_show_map()
+	else:
+		_begin_round_play()
 
 
 func _prepare_opening_round(first_stage := 1) -> void:
@@ -529,7 +669,6 @@ func _prepare_opening_round(first_stage := 1) -> void:
 	run.start(formation, first_stage)
 	pending_reward = {}
 	reward_choices.clear()
-	reward_advances = false
 	board_pivot.rotation.y = 0.0
 	_switch_opponent()
 	_prepare_round()
@@ -538,17 +677,25 @@ func _prepare_opening_round(first_stage := 1) -> void:
 
 
 func _switch_opponent() -> void:
-	var opponent: Beaver.Opponent = OPPONENTS[run.opponent_index()]
+	var opponent: Beaver.Opponent = OPPONENTS[run.rival()]
 	var elite := run.is_elite()
 	_set_elite_atmosphere(elite)
 	if beaver.opponent == opponent and beaver.enraged == elite:
 		return
+	_replace_beaver(_spawn_beaver(opponent, elite))
+
+
+func _spawn_beaver(opponent: Beaver.Opponent, elite: bool) -> Beaver:
 	var next := BEAVER_SCENE.instantiate() as Beaver
 	next.opponent = opponent
 	next.enraged = elite
+	add_child(next)
+	return next
+
+
+func _replace_beaver(next: Beaver) -> void:
 	remove_child(beaver)
 	beaver.queue_free()
-	add_child(next)
 	beaver = next
 	beaver_voice = next.get_node("Voice")
 	action_camera.fall_occluder = next
@@ -575,7 +722,9 @@ func _update_camera(delta: float) -> void:
 	if action_camera.mode != action_camera.Mode.IDLE:
 		action_camera.update(delta)
 		return
-	if phase == "transition" or phase == "loading":
+	if phase == "reward" and presentation.rewards_are_ready():
+		camera.transform = _reward_camera_transform()
+	if phase in ["transition", "loading", "reward", "reward_transition", "defeat"]:
 		return
 	var area := get_viewport().get_visible_rect()
 	var cursor := get_viewport().get_mouse_position()
@@ -607,7 +756,13 @@ func _clear_board() -> void:
 	_clear_links()
 	phasing_piece = null
 	ghost_contacts.clear()
-	scored_hits.clear()
+	scoring.clear_shot()
+	active_striker = null
+	_shot_clock = 0.0
+	sniper_launch_dir = Vector3.ZERO
+	sniper_targets = [null, null]
+	if is_instance_valid(sniper_reticle):
+		sniper_reticle.hide()
 	_reset_stillness()
 	contacts.clear()
 	lightning.clear()
@@ -626,7 +781,7 @@ func _clear_board() -> void:
 func _prepare_round() -> void:
 	_clear_round()
 	run.begin_round()
-	match_hud.reset_round(run.opponent_index(), run.is_elite(), run.round_results)
+	match_hud.reset_round(beaver.opponent, run)
 	rails.set_slots(run.rail_slots)
 	for puddle in run.puddles:
 		zones.add_field(puddle.effect, puddle.position, puddle.angle)
@@ -637,10 +792,12 @@ func _prepare_round() -> void:
 func _rack_pieces() -> void:
 	for slot in run.positions.size():
 		_make_piece(0, run.roster[slot], run.positions[slot], slot)
-	var enemies := run.enemies(FORMATION.size())
-	for slot in FORMATION.size():
-		var point: Vector2 = FORMATION[slot]
-		_make_piece(1, enemies[slot], Vector3(point.x, PIECE_Y, -point.y), slot)
+	var formation := run.enemy_formation(PIECE_Y)
+	var enemies := run.enemies(formation.size())
+	for slot in formation.size():
+		_make_piece(1, enemies[slot], formation[slot], slot)
+	for piece in pieces:
+		piece.roll_lucky_ability(rng, 0)
 
 
 
@@ -665,6 +822,8 @@ func _input(event: InputEvent) -> void:
 			return
 	if phase == "loading":
 		get_viewport().set_input_as_handled()
+		return
+	if phase == "defeat":
 		return
 	if action_camera.mode != action_camera.Mode.IDLE and event is InputEventKey and event.keycode == KEY_SPACE and event.pressed:
 		get_viewport().set_input_as_handled()
@@ -726,10 +885,14 @@ func _debug_stage_from_key(event: InputEventKey) -> int:
 	if event.shift_pressed or event.ctrl_pressed or event.alt_pressed or event.meta_pressed:
 		return 0
 	var key := event.physical_keycode if event.physical_keycode != KEY_NONE else event.keycode
-	if key >= KEY_1 and key <= KEY_6:
+	if key >= KEY_1 and key <= KEY_9:
 		return key - KEY_0
-	if key >= KEY_KP_1 and key <= KEY_KP_6:
+	if key >= KEY_KP_1 and key <= KEY_KP_9:
 		return key - KEY_KP_0
+	match key:
+		KEY_0, KEY_KP_0: return 10
+		KEY_MINUS: return 11
+		KEY_EQUAL: return 12
 	return 0
 
 
@@ -740,13 +903,24 @@ func _unhandled_input(event: InputEvent) -> void:
 	if presentation.handle_input(event):
 		get_viewport().set_input_as_handled()
 		return
+	if phase == "map":
+		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+			if run_map.click_hovered():
+				get_viewport().set_input_as_handled()
+		elif (event is InputEventMouseButton and event.pressed
+				and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]):
+			var direction := 1.0 if event.button_index == MOUSE_BUTTON_WHEEL_UP else -1.0
+			var steps: float = event.factor if event.factor > 0.0 else 1.0
+			camera_view_target = clampf(camera_view_target + direction * steps * CAMERA_SCROLL_STEP, 0.35, 1.0)
+			get_viewport().set_input_as_handled()
+		return
 	if phase == "placement":
 		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 			if not _place_reward(event.position):
 				placement_hint.text = _placement_message() + "\nПопробуй другое место."
 			get_viewport().set_input_as_handled()
 		return
-	if phase in ["menu", "transition", "reward", "reward_transition", "round_end"]:
+	if phase in ["menu", "transition", "reward", "reward_transition", "round_end", "defeat"]:
 		return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
 		if _can_drag_nose():
@@ -770,7 +944,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		var ray_start := camera.project_ray_origin(event.position)
 		var hit := _piece_hit(event.position)
 		var picked := hit.get("collider") as Checker
-		if picked and picked.side == 0:
+		if picked and picked.side == 0 and not picked.is_frozen():
 			selected = picked
 			picked.set_turn_aura_selected(true)
 			drag_start = event.position
@@ -1097,8 +1271,19 @@ func _player_kick(piece: Checker, shot: Vector3, offset: Vector3) -> void:
 
 
 func _shoot(piece: Checker, direction: Vector3, strength: float, offset := Vector3.ZERO) -> void:
-	_begin_shot_resolution()
-	if piece.is_intangible():
+	if piece.airborne:
+		_land_airborne_piece(piece, true)
+	if piece.ability == Checker.Icon.UNSTOPPABLE:
+		piece.unstoppable_attacking = true
+		piece.sync_unstoppable_freeze()
+	if piece.ability == Checker.Icon.GHOST:
+		_release_piece_links(piece)
+		piece.begin_ghost_phase()
+	_begin_shot_resolution(piece)
+	if piece.ability == Checker.Icon.SNIPER:
+		sniper_launch_dir = direction.slide(Vector3.UP).normalized()
+		piece.planar_body.angular_velocity = 0.0
+	if piece.is_intangible() and piece.ghost_phasing:
 		phasing_piece = piece
 		ghost_previous_position = Checker.to_plane(piece.global_position)
 	piece.incoming_velocity = _shot_velocity(piece, direction, strength)
@@ -1114,17 +1299,24 @@ func _shot_velocity(piece: Checker, direction: Vector3, strength: float) -> Vect
 	return direction * strength * SHOT_IMPULSE * piece.shot_multiplier() / piece.mass
 
 func _shot_lever(piece: Checker, direction: Vector3, offset: Vector3) -> Vector3:
+	if piece.ability == Checker.Icon.SNIPER:
+		return Vector3.ZERO
 	return offset.slide(direction).limit_length(piece.radius) * 0.30
 
-func _begin_shot_resolution() -> void:
-	scored_hits.clear()
+func _begin_shot_resolution(striker: Checker = null) -> void:
+	active_striker = striker
+	_shot_clock = 0.0
+	sniper_launch_dir = Vector3.ZERO
+	scoring.begin_shot(striker, turn, sniper_targets[turn])
 	action_camera.new_shot()
 	phase = "moving"
 	shot_knockouts.fill(false)
 	for piece in pieces:
 		piece.incoming_velocity = Vector3.ZERO
+		piece.freeze_used = false
 		piece.lightning_used = false
 		piece.rail_boost_used = false
+		piece._last_shield_hit_times.clear()
 	_reset_stillness()
 
 func _is_off_board(world_position: Vector3, margin := 0.0) -> bool:
@@ -1161,25 +1353,28 @@ func _resolve_contacts() -> void:
 func _resolve_ghost_contacts() -> void:
 	var point := Checker.to_plane(phasing_piece.global_position)
 	for other in pieces:
-		if other.falling or other.is_intangible() or other in ghost_contacts:
+		if other == phasing_piece or other.falling or other.is_intangible() or other in ghost_contacts:
 			continue
 		var center := Checker.to_plane(other.global_position)
 		var radius := (phasing_piece.radius + other.radius) * Checker.PIXELS_PER_UNIT
 		var nearest := Geometry2D.get_closest_point_to_segment(center, ghost_previous_position, point)
 		if center.distance_squared_to(nearest) <= radius * radius:
 			ghost_contacts.append(other)
-			_award(other, other.global_position + Vector3.UP * other.half_height)
+			var origin := other.global_position + Vector3.UP * other.half_height
+			scoring.on_ghost_cross(phasing_piece, other, origin)
 			checker_ghost_touch_sound.play()
 			_push(other, phasing_piece.linear_velocity * ((phasing_piece.zone_power - 1.0) * 0.85))
-			_trigger_contact(other, phasing_piece)
+			_trigger_contact(other, phasing_piece, true, 1.0)
 	ghost_previous_position = point
 
 func _push(piece: Checker, velocity: Vector3, offset := Vector3.ZERO) -> void:
-	if piece.falling or piece.teleport_dropping or velocity.length_squared() < 0.0001:
+	if piece.falling or piece.teleport_dropping or piece.is_immovable() or velocity.length_squared() < 0.0001:
 		return
 	piece.apply_planar_impulse(velocity, offset)
 
 func _touch(a: Checker, b: Checker, normal: Vector3) -> void:
+	var a_immovable := a.is_immovable()
+	var b_immovable := b.is_immovable()
 	var a_speed := a.incoming_velocity.dot(normal)
 	var b_speed := -b.incoming_velocity.dot(normal)
 	var closing_speed := a_speed + b_speed
@@ -1190,7 +1385,7 @@ func _touch(a: Checker, b: Checker, normal: Vector3) -> void:
 		if a.side != b.side:
 			target = a if a.side != turn else b
 		var origin := board_pivot.to_global(contact_point) + Vector3.UP * target.half_height
-		_award(target, origin)
+		scoring.on_checker_collision(a, b, origin, _shot_clock)
 		checker_hit_sound.play()
 		var intensity := clampf(closing_speed / 4.7, 0.08, 1.0)
 		action_camera.hit(board_pivot.to_global(contact_point), lilith.global_position if turn == 0 else Vector3.INF)
@@ -1198,26 +1393,64 @@ func _touch(a: Checker, b: Checker, normal: Vector3) -> void:
 		if not strike_effects.element_planes.has(icon):
 			icon = b.ability if a_struck else a.ability
 		strike_effects.impact(contact_point, board_pivot.global_basis.inverse() * normal, intensity, icon)
-		a.stretch_on_impact(normal, intensity * (0.72 if a_struck else 1.0))
-		b.stretch_on_impact(normal, intensity * (1.0 if a_struck else 0.72))
-	_trigger_contact(a, b)
-	_trigger_contact(b, a)
+		if not a_immovable:
+			a.stretch_on_impact(normal, intensity * (0.72 if a_struck else 1.0))
+		if not b_immovable:
+			b.stretch_on_impact(normal, intensity * (1.0 if a_struck else 0.72))
+		if a_immovable:
+			a.absorb_unstoppable_hit(b, _shot_clock)
+		if b_immovable:
+			b.absorb_unstoppable_hit(a, _shot_clock)
+	if (is_instance_valid(active_striker) and active_striker.ability == Checker.Icon.SNIPER
+			and (a == active_striker or b == active_striker) and not sniper_launch_dir.is_zero_approx()):
+		var other := b if a == active_striker else a
+		if not other.is_immovable() and absf(sniper_launch_dir.dot(normal)) < 0.32:
+			var speed := active_striker.linear_velocity.length()
+			if speed > Checker.IMPACT_SPEED:
+				active_striker.planar_body.linear_velocity = Checker.to_plane(
+					board_pivot.global_basis.inverse() * (sniper_launch_dir * speed))
+				active_striker.planar_body.angular_velocity = 0.0
+	_trigger_contact(a, b, false, closing_speed)
+	_trigger_contact(b, a, false, closing_speed)
 
-func _trigger_contact(piece: Checker, other: Checker) -> void:
+func _trigger_contact(piece: Checker, other: Checker, from_ghost := false, closing_speed := 1.0) -> void:
+	if piece.falling or other.falling:
+		return
+	var impact := from_ghost or closing_speed > 0.15
 	match piece.ability:
+		Checker.Icon.SNOWFLAKE:
+			if (impact and not piece.freeze_used and other.side != piece.side
+					and not other.is_frozen() and not other.is_intangible()):
+				piece.freeze_used = true
+				other.apply_freeze(run.completed_turns)
+				strike_effects.impact(other.position, Vector3.UP, 0.75, Checker.Icon.SNOWFLAKE)
+				scoring.on_freeze(piece, other, other.global_position + Vector3.UP * other.half_height)
+		Checker.Icon.FLOATING:
+			if impact and piece.can_trigger_float():
+				_activate_float_takeoff(piece)
 		Checker.Icon.EXPLOSIVE:
-			if piece.fuse < 0.0 and not piece.exploded:
-				piece.start_fuse()
+			if impact and piece.can_prime_blast():
+				var power_scale := 1.0 if (piece == active_striker and not from_ghost) else 0.5
+				piece.start_fuse(power_scale)
 		Checker.Icon.LIGHTNING:
-			if not piece.lightning_used:
+			if impact and not piece.lightning_used:
 				piece.lightning_used = true
-				lightning.append({"side": piece.side, "next": other,
+				lightning.append({
+					"side": piece.side,
+					"is_lucky": piece.icon == Checker.Icon.LUCKY,
+					"next": other,
 					"origin": _on_board(piece.global_position),
 					"visual_origin": piece.global_position + Vector3.UP * piece.half_height,
-					"seen": [], "delay": 0.0, "power": piece.zone_power})
+					"seen": [],
+					"delay": 0.0,
+					"power": piece.zone_power,
+					"total_length": 0.0,
+				})
 		Checker.Icon.STICKY:
-			if not other.is_intangible() and not piece.glued and not other.glued:
+			if (other.side != piece.side and not other.is_intangible()
+					and not piece.glued and not other.glued):
 				_stick_pieces(piece, other)
+				scoring.on_sticky_attach(piece, other, other.global_position + Vector3.UP * other.half_height)
 				_push(other, piece.incoming_velocity * ((piece.zone_power - 1.0) * 0.5))
 
 func _stick_pieces(a: Checker, b: Checker) -> void:
@@ -1247,7 +1480,15 @@ func _stick_pieces(a: Checker, b: Checker) -> void:
 	slime.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	slime.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	board_pivot.add_child(slime)
-	var link := {"bodies": [a, b], "joints": joints, "slime": slime}
+	var link := {
+		"bodies": [a, b],
+		"joints": joints,
+		"slime": slime,
+		"sticky_piece": a,
+		"bound_enemy": b,
+		"owner": a.side,
+		"created_turn": run.completed_turns,
+	}
 	links.append(link)
 	_update_sticky_slime(link)
 
@@ -1258,7 +1499,11 @@ func _space_sticky_pair(a: Checker, b: Checker, close_gap := false) -> void:
 	if absf(correction) < 0.001 or (correction < 0.0 and not close_gap):
 		return
 	var axis := offset / distance if distance > 0.001 else Vector2.RIGHT
-	var share := b.mass / (a.mass + b.mass)
+	var a_immovable := a.is_immovable()
+	var b_immovable := b.is_immovable()
+	if a_immovable and b_immovable:
+		return
+	var share := 0.0 if a_immovable else (1.0 if b_immovable else b.mass / (a.mass + b.mass))
 	a.planar_body.position -= axis * correction * share
 	b.planar_body.position += axis * correction * (1.0 - share)
 	a.sync_planar_position()
@@ -1310,23 +1555,42 @@ func _tick_effects(delta: float) -> bool:
 		var chain := lightning[i]
 		chain.delay -= delta
 		if chain.delay <= 0.0 and not _lightning_hop(chain):
+			if not chain.seen.is_empty():
+				scoring.on_lightning_chain_end(
+					int(chain.side),
+					bool(chain.get("is_lucky", false)),
+					float(chain.power),
+					float(chain.get("total_length", 0.0)),
+					chain.seen.size(),
+					chain.visual_origin)
 			lightning.remove_at(i)
 	return armed or not lightning.is_empty()
 
 func _explode(bomb: Checker) -> void:
-	bomb.finish_fuse()
+	var power_scale := bomb.blast_power_scale
+	bomb.finish_fuse(run.completed_turns)
 	var center := _on_board(bomb.fuse_origin if bomb.falling else bomb.global_position)
 	var blast := CheckerBlast.new()
 	blast.position = board_pivot.to_local(center) + Vector3.UP * 0.038
 	blast.rotation.y = bomb.rotation.y
-	blast.scale = Vector3.ONE * bomb.zone_power
+	blast.scale = Vector3.ONE * bomb.zone_power * (1.0 if power_scale >= 0.99 else 0.72)
 	blast_effects.add_child(blast)
 	checker_explosion_sound.play()
+	var pushed_pieces: Array[Checker] = []
 	for piece in pieces:
 		if piece == bomb or piece.falling or piece.is_intangible():
 			continue
 		var offset := _on_board(piece.global_position) - center
-		_push(piece, Checker.blast_velocity(offset, bomb.zone_power))
+		var impulse := Checker.blast_velocity(offset, bomb.zone_power, power_scale)
+		if impulse.length_squared() < 0.0001:
+			continue
+		if piece.can_trigger_float() and impulse.length() > Checker.IMPACT_SPEED:
+			_activate_float_takeoff(piece)
+			pushed_pieces.append(piece)
+		elif not piece.is_immovable():
+			_push(piece, impulse)
+			pushed_pieces.append(piece)
+	scoring.on_blast_explode(bomb, center + Vector3.UP * 0.08, pushed_pieces)
 
 func _lightning_hop(chain: Dictionary) -> bool:
 	var target: Checker = chain.next
@@ -1337,10 +1601,14 @@ func _lightning_hop(chain: Dictionary) -> bool:
 	if chain.seen.is_empty():
 		checker_lightning_sound.play()
 	var endpoint := _on_board(target.global_position)
+	var hop_distance := endpoint.distance_to(chain.origin)
+	chain.total_length = float(chain.get("total_length", 0.0)) + hop_distance
 	var target_top := target.global_position + Vector3.UP * target.half_height
 	strike_effects.lightning_arc(board_pivot.to_local(chain.visual_origin), board_pivot.to_local(target_top))
 	_push(target, (endpoint - chain.origin).normalized() * (0.56 * chain.power))
 	chain.seen.append(target)
+	scoring.on_lightning_hop(int(chain.side), bool(chain.get("is_lucky", false)),
+		float(chain.power), target, target_top, chain.seen.size())
 	chain.origin = endpoint
 	chain.visual_origin = target_top
 	chain.next = null
@@ -1351,16 +1619,14 @@ func _can_receive_lightning(piece: Checker, source_side: int, seen: Array) -> bo
 	return (is_instance_valid(piece) and piece.side != source_side and not piece.falling
 		and not piece.is_intangible() and piece not in seen)
 
-func _find_lightning_target(origin: Vector3, source_side: int, seen: Array) -> Checker:
+func _find_lightning_target(_origin: Vector3, source_side: int, seen: Array) -> Checker:
 	var available: Array[Checker] = []
 	for piece in pieces:
 		if _can_receive_lightning(piece, source_side, seen):
 			available.append(piece)
-	available.sort_custom(func(a: Checker, b: Checker) -> bool:
-		return a.global_position.distance_squared_to(origin) < b.global_position.distance_squared_to(origin))
 	if available.is_empty():
 		return null
-	return available[rng.randi_range(0, mini(available.size(), 4) - 1)]
+	return available[rng.randi_range(0, available.size() - 1)]
 
 func _process(delta: float) -> void:
 	if debug_stage_requested != 0 and _can_jump_to_debug_stage():
@@ -1369,16 +1635,19 @@ func _process(delta: float) -> void:
 		_jump_to_debug_stage(stage)
 		return
 	_update_camera(delta)
-	if phase != "menu" and phase != "loading":
+	if phase not in ["menu", "loading", "defeat"]:
 		_update_lilith()
 	var cursor := get_viewport().get_mouse_position()
 	presentation.update(delta, cursor)
-	if phase == "placement":
+	if phase == "map":
+		run_map.update_hover(cursor, camera, delta)
+	elif phase == "placement":
 		_update_placement_marker(cursor)
 	checker_trails.update_trails(delta, pieces, phase == "moving")
 	for link in links:
 		_update_sticky_slime(link)
 	strike_effects.tick(delta)
+	_update_sniper_reticle(delta)
 	var armed: Array[Checker] = []
 	if phase == "moving":
 		for p in pieces:
@@ -1437,7 +1706,7 @@ func _bounce_on_rail(piece: Checker, previous: Vector3) -> void:
 		piece.planar_body.global_transform)
 	if speed <= Rails.MIN_BOUNCE_SPEED:
 		return
-	var boost := not piece.rail_boost_used
+	var boost := not piece.rail_boost_used or piece.ability == Checker.Icon.RUBBER
 	var outgoing := Rails.reflected_velocity(velocity, normal, boost)
 	piece.planar_body.sleeping = false
 	piece.planar_body.linear_velocity = Checker.to_plane(outgoing)
@@ -1445,32 +1714,41 @@ func _bounce_on_rail(piece: Checker, previous: Vector3) -> void:
 	piece.rail_boost_used = true
 	if speed > 0.25:
 		checker_hit_sound.play()
+		scoring.on_rail_bounce(piece, piece.global_position + Vector3.UP * piece.half_height, _shot_clock)
 		piece.stretch_on_impact(board_pivot.global_basis * normal, clampf(speed / 5.0, 0.1, 0.95))
 
 func _resolve_board_edge(piece: Checker) -> void:
-	if not _is_outside_board(piece.position, 0.0):
-		piece.hovering = false
+	if piece.airborne:
+		_contain_piece(piece, piece.radius + 0.04)
 		return
-	if piece.hovering:
-		if _is_outside_board(piece.position, -FLOAT_RANGE * piece.zone_power):
-			_contain_piece(piece, -FLOAT_RANGE * piece.zone_power)
-		return
-	if piece.ability == Checker.Icon.FLOATING and not piece.float_used:
-		piece.float_used = true
-		piece.hovering = true
-		piece.hover_started_turn = run.completed_turns
-		return
-	_eliminate(piece)
+	if _is_outside_board(piece.position, 0.0):
+		_eliminate(piece)
 
 func _eliminate(piece: Checker) -> void:
 	if piece == phasing_piece:
 		_end_ghost_phase()
+	var active_link := {}
+	for link in links:
+		if piece in link.bodies:
+			active_link = link
+			break
+	if not active_link.is_empty() and piece == active_link.get("sticky_piece"):
+		var bound_enemy: Checker = active_link.get("bound_enemy")
+		if is_instance_valid(bound_enemy) and not bound_enemy.falling:
+			scoring.register_sticky_drag_claim(
+				bound_enemy,
+				int(active_link.get("owner", piece.side)),
+				piece.icon == Checker.Icon.LUCKY,
+				piece.zone_power)
 	_release_piece_links(piece)
 	piece.fuse_origin = piece.global_position
 	var outward := Vector3.ZERO
 	if not _is_outside_board(piece.position, -piece.radius - 0.015):
 		outward = board_pivot.global_basis * piece.position.slide(Vector3.UP).normalized()
-	_award(piece, piece.global_position + Vector3.UP * piece.half_height, true)
+	scoring.on_knockout(piece, piece.global_position + Vector3.UP * piece.half_height, active_link)
+	for idx in 2:
+		if sniper_targets[idx] == piece:
+			sniper_targets[idx] = null
 	piece.leave_board(outward)
 	action_camera.fall(piece, board_pivot.global_position)
 	if not shot_knockouts[piece.side]:
@@ -1629,6 +1907,7 @@ func _reposition_zone_piece(piece: Checker, point: Vector3) -> void:
 
 func _physics_process(delta: float) -> void:
 	if phase != "moving": return
+	_shot_clock += delta
 	var departures: Array[Checker] = []
 	for p in pieces:
 		if p.teleport_dropping:
@@ -1638,10 +1917,11 @@ func _physics_process(delta: float) -> void:
 		if not p.falling:
 			var previous := p.position
 			p.sync_planar_position()
+			if p.ability == Checker.Icon.SNIPER:
+				p.planar_body.angular_velocity = 0.0
 			var stopping_distance := INF
-			if p.hovering:
-				var direction := p.linear_velocity.normalized()
-				stopping_distance = maxf(_edge_distance(p.global_position, direction, -FLOAT_RANGE * p.zone_power), 0.04)
+			if p.airborne:
+				stopping_distance = maxf(_edge_distance(p.global_position, p.linear_velocity.normalized(), p.radius + 0.04), 0.04)
 			p.apply_slide_friction(delta, stopping_distance)
 			_bounce_on_rail(p, previous)
 			if _visit_board_zones(p, previous):
@@ -1662,8 +1942,8 @@ func _physics_process(delta: float) -> void:
 			continue
 		if not p.falling:
 			_resolve_board_edge(p)
-			if p.float_used and not p.falling:
-				var height := PIECE_Y + p.half_height - Checker.HALF_HEIGHT + (FLOAT_HEIGHT if p.hovering else 0.0)
+			if not p.falling:
+				var height := PIECE_Y + p.half_height - Checker.HALF_HEIGHT + (FLOAT_HEIGHT if p.airborne else 0.0)
 				p.global_position.y = move_toward(p.global_position.y, height, FLOAT_LIFT_SPEED * delta)
 		if p.falling:
 			if p.animate_fall(delta, TABLE_TOP, TABLE_RADIUS, FLOOR_Y, ROOM_FLOOR):
@@ -1689,9 +1969,6 @@ func _physics_process(delta: float) -> void:
 	still_time += delta
 	if still_time < TURN_REST_TIME or action_camera.mode != action_camera.Mode.IDLE:
 		return
-	if _expire_hovering():
-		_reset_stillness()
-		return
 	_finish_shot()
 
 func _reset_stillness() -> void:
@@ -1712,15 +1989,6 @@ func _rest_poses_are_stable() -> bool:
 		if absf(angle) > deg_to_rad(3.0):
 			return false
 	return true
-
-func _expire_hovering() -> bool:
-	var dropped := false
-	for piece in pieces:
-		if piece.hovering and piece.side == turn and piece.hover_started_turn < run.completed_turns:
-			piece.hovering = false
-			_eliminate(piece)
-			dropped = true
-	return dropped
 
 func _find_ghost_landing(piece: Checker) -> Vector3:
 	var origin := piece.global_position
@@ -1748,28 +2016,152 @@ func _ghost_landing_is_clear(position: Vector3, piece: Checker) -> bool:
 			return false
 	return true
 
+func _activate_float_takeoff(piece: Checker) -> void:
+	if not piece.can_trigger_float():
+		return
+	_release_piece_links(piece)
+	var radial := piece.position.slide(Vector3.UP)
+	var safe_limit := TABLE_RADIUS - piece.radius - 0.04
+	if radial.length_squared() > safe_limit * safe_limit:
+		var clamped := radial.normalized() * safe_limit
+		piece.place_on_board(Vector3(clamped.x, piece.position.y, clamped.z), piece.rotation.y)
+		PhysicsServer2D.body_set_state(piece.planar_body.get_rid(), PhysicsServer2D.BODY_STATE_TRANSFORM,
+			piece.planar_body.global_transform)
+	piece.stop_motion()
+	piece.begin_airborne(run.completed_turns)
+	strike_effects.impact(piece.position, Vector3.UP, 0.55, Checker.Icon.FLOATING)
+
+func _land_airborne_piece(piece: Checker, mid_shot: bool) -> void:
+	if not is_instance_valid(piece) or not piece.airborne:
+		return
+	if not _zone_position_clear(piece.position, piece, piece.radius):
+		var nearby := _nearby_zone_position(piece, piece.radius)
+		if nearby != Vector3.INF:
+			_reposition_zone_piece(piece, nearby)
+	var cooldown_until := run.completed_turns + (2 if mid_shot else 1)
+	piece.end_airborne(cooldown_until)
+	piece.position.y = PIECE_Y + piece.half_height - Checker.HALF_HEIGHT
+	piece.reset_physics_interpolation()
+
+func _build_sniper_reticle() -> void:
+	sniper_reticle = Node3D.new()
+	sniper_reticle.name = &"SniperReticle"
+	sniper_reticle.hide()
+	board_pivot.add_child(sniper_reticle)
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = Color("ff5c3a")
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.no_depth_test = true
+	mat.render_priority = 25
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var ground_ring := TorusMesh.new()
+	ground_ring.inner_radius = 0.205
+	ground_ring.outer_radius = 0.235
+	ground_ring.rings = 32
+	ground_ring.ring_segments = 8
+	var ground_node := Props.mesh(sniper_reticle, ground_ring, mat, Vector3(0.0, 0.025, 0.0))
+	ground_node.scale = Vector3(1.0, 0.28, 1.0)
+	ground_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var overhead := Node3D.new()
+	overhead.name = &"OverheadCrosshair"
+	overhead.position.y = 0.27
+	sniper_reticle.add_child(overhead)
+	var sky_ring := TorusMesh.new()
+	sky_ring.inner_radius = 0.088
+	sky_ring.outer_radius = 0.114
+	sky_ring.rings = 28
+	sky_ring.ring_segments = 8
+	var sky_node := Props.mesh(overhead, sky_ring, mat, Vector3.ZERO)
+	sky_node.scale = Vector3(1.0, 0.34, 1.0)
+	sky_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var dot := SphereMesh.new()
+	dot.radius = 0.022
+	dot.height = 0.044
+	var dot_node := Props.mesh(overhead, dot, mat, Vector3.ZERO)
+	dot_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var tick := BoxMesh.new()
+	tick.size = Vector3(0.020, 0.010, 0.072)
+	for i in 4:
+		var angle := PI * 0.5 * float(i)
+		var g_tick := Props.mesh(sniper_reticle, tick, mat, Vector3(sin(angle) * 0.245, 0.025, cos(angle) * 0.245))
+		g_tick.rotation.y = angle
+		g_tick.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var s_tick := Props.mesh(overhead, tick, mat, Vector3(sin(angle) * 0.128, 0.0, cos(angle) * 0.128))
+		s_tick.rotation.y = angle
+		s_tick.scale = Vector3(0.85, 0.85, 0.72)
+		s_tick.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+func _refresh_sniper_target(for_side: int) -> void:
+	var has_sniper := false
+	var enemies: Array[Checker] = []
+	for piece in pieces:
+		if not is_instance_valid(piece) or piece.falling:
+			continue
+		if piece.side == for_side:
+			if piece.ability == Checker.Icon.SNIPER:
+				has_sniper = true
+		else:
+			enemies.append(piece)
+	if not has_sniper or enemies.is_empty():
+		sniper_targets[for_side] = null
+		return
+	var current: Checker = sniper_targets[for_side]
+	if is_instance_valid(current) and current in enemies:
+		return
+	sniper_targets[for_side] = enemies[rng.randi_range(0, enemies.size() - 1)]
+
+func _update_sniper_reticle(delta: float) -> void:
+	if not is_instance_valid(sniper_reticle):
+		return
+	var target: Checker = sniper_targets[turn]
+	var show_reticle := (is_instance_valid(target) and not target.falling
+		and (phase in ["aim", "player_strike", "windup"]
+			or (phase == "moving" and is_instance_valid(active_striker)
+				and active_striker.ability == Checker.Icon.SNIPER)))
+	if not show_reticle:
+		sniper_reticle.hide()
+		return
+	_sniper_reticle_clock += delta
+	var aimed := is_instance_valid(selected) and selected.ability == Checker.Icon.SNIPER
+	sniper_reticle.show()
+	sniper_reticle.position = Vector3(target.position.x, target.position.y, target.position.z)
+	sniper_reticle.rotation.y += delta * (2.1 if aimed else 1.2)
+	var pulse := (1.12 if aimed else 1.0) + 0.08 * sin(_sniper_reticle_clock * 5.2)
+	sniper_reticle.scale = Vector3.ONE * pulse
+	var overhead := sniper_reticle.get_node_or_null("OverheadCrosshair") as Node3D
+	if overhead:
+		overhead.position.y = 0.25 + sin(_sniper_reticle_clock * 3.4) * 0.025
+
 func _materialize_ghost() -> void:
 	var piece := phasing_piece
 	var destination := _find_ghost_landing(piece)
+	var push_reach := 0.24 * piece.zone_power
 	for other in pieces:
-		if other.falling or other.is_intangible():
+		if other == piece or other.falling or other.is_intangible():
 			continue
 		var offset := (other.global_position - piece.global_position).slide(Vector3.UP)
-		var clearance := piece.radius + other.radius + PIECE_CLEARANCE
+		var clearance := piece.radius + other.radius + push_reach
 		var depth := clearance - offset.length()
 		if depth > 0.0:
 			var direction := offset.normalized()
 			if direction.is_zero_approx():
 				direction = (other.global_position - destination).slide(Vector3.UP).normalized()
-			_push(other, direction * lerpf(0.12, 0.55, depth / clearance))
+			if direction.is_zero_approx():
+				direction = Vector3.FORWARD
+			_push(other, direction * lerpf(0.32, 1.35, depth / clearance))
 	piece.place_on_board(board_pivot.to_local(destination), piece.rotation.y)
+	PhysicsServer2D.body_set_state(piece.planar_body.get_rid(), PhysicsServer2D.BODY_STATE_TRANSFORM,
+		piece.planar_body.global_transform)
 	checker_trails.forget(piece)
 	piece.reset_physics_interpolation()
 	piece.stop_motion()
+	strike_effects.impact(board_pivot.to_local(destination), Vector3.UP, 0.45, Checker.Icon.GHOST)
 	_end_ghost_phase()
 
 func _end_ghost_phase() -> void:
-	phasing_piece.spend_ghost()
+	if is_instance_valid(phasing_piece):
+		phasing_piece.end_ghost_phase()
 	phasing_piece = null
 	ghost_contacts.clear()
 
@@ -1777,25 +2169,45 @@ func _finish_shot() -> void:
 	action_camera.restore()
 	run.finish_turn()
 	contacts.clear()
+	if is_instance_valid(active_striker):
+		active_striker.unstoppable_attacking = false
+		active_striker.sync_unstoppable_freeze()
+	scoring.on_shot_end(pieces, links, run.completed_turns)
 	var sides_on_board := 0
 	for piece in pieces:
-		piece.stop_motion()
-		sides_on_board |= 1 << piece.side
+		if not piece.falling:
+			piece.tick_freeze_turn(turn, run.completed_turns)
+			if piece.should_land_airborne(run.completed_turns):
+				_land_airborne_piece(piece, false)
+			piece.tick_cooldowns(run.completed_turns)
+			piece.stop_motion()
+			piece.sync_unstoppable_freeze()
+			sides_on_board |= 1 << piece.side
+	active_striker = null
+	sniper_launch_dir = Vector3.ZERO
+	if sides_on_board != 3:
+		phase = "round_end"
+		var result: Run.RoundResult
+		if sides_on_board == 1:
+			result = Run.RoundResult.PLAYER
+		elif sides_on_board == 2:
+			result = Run.RoundResult.BEAVER
+		else:
+			result = run.round_result()
+		_resolve_round(result)
+		return
 	if run.round_is_full():
 		phase = "round_end"
 		_resolve_round(run.round_result())
 		return
 	turn = 1 - turn
-	if sides_on_board != 3:
-		_clear_board()
-		_rack_pieces()
 	_begin_turn()
 
 
 func _begin_round_play() -> void:
 	if round_title_tween != null:
 		round_title_tween.kill()
-	round_title.text = "Раунд %d" % run.round_number
+	round_title.text = "%s\nРаунд %d из %d" % [run.challenge(), run.round_number(), run.round_limit()]
 	round_title.scale = Vector2(0.75, 0.55)
 	round_title.rotation_degrees = -7.0
 	round_title.modulate.a = 0.0
@@ -1815,13 +2227,34 @@ func _begin_round_play() -> void:
 func _begin_turn() -> void:
 	match_hud.show()
 	for piece in pieces:
-		if not piece.falling:
-			piece.roll_lucky_ability(rng)
+		if not piece.falling and piece.side == turn:
+			piece.roll_lucky_ability(rng, run.completed_turns)
 	_start_zone_turn()
+	_refresh_sniper_target(turn)
+	var has_own_piece := false
+	var can_act := false
+	for piece in pieces:
+		if not piece.falling and piece.side == turn:
+			has_own_piece = true
+			if not piece.is_frozen():
+				can_act = true
+				break
+	if has_own_piece and not can_act:
+		_skip_frozen_turn()
+		return
 	if turn == 1:
 		_bot_shoot()
 	else:
 		phase = "aim"
+
+
+func _skip_frozen_turn() -> void:
+	phase = "frozen_skip"
+	_show_round_banner("Все шашки заморожены!")
+	await get_tree().create_timer(0.85).timeout
+	if phase != "frozen_skip":
+		return
+	_finish_shot()
 
 
 func _resolve_round(result: Run.RoundResult) -> void:
@@ -1829,37 +2262,229 @@ func _resolve_round(result: Run.RoundResult) -> void:
 	match_hud.show_result(result, run.round_results)
 	await get_tree().create_timer(0.68).timeout
 
-	reward_advances = run.victories() >= Run.WINS_PER_OPPONENT
-	if reward_advances:
-		reward_note = "Бобёр побеждён"
-		if not debug_run:
-			var earned := profile.reward_for_win(run.opponent_index(), run.is_elite())
-			reward_note = "+%d монет" % earned
-		if run.is_final_opponent():
-			var notice := "Отладочная серия завершена" if debug_run else "Все бобры побеждены! " + reward_note
-			await _return_to_menu(notice)
+	match run.level_state():
+		Run.LevelState.PLAYING:
+			await _advance_with_blink(false)
 			return
-		if run.stage == Run.OPPONENTS_PER_CIRCUIT:
-			reward_note += " · Впереди усиленные бобры"
-	elif run.defeats() >= Run.WINS_PER_OPPONENT:
-		await _return_to_menu("Бобёр выиграл серию")
-		return
-	else:
-		match result:
-			Run.RoundResult.PLAYER: reward_note = "Раунд за тобой"
-			Run.RoundResult.BEAVER: reward_note = "Раунд за бобром"
-			Run.RoundResult.DRAW: reward_note = "Ничья"
+		Run.LevelState.DRAW_REPLAY:
+			_show_round_banner("Ничья!\nБой начинается заново")
+			await get_tree().create_timer(1.15).timeout
+			run.reset_current_battle()
+			await _advance_with_blink(false)
+			return
+		Run.LevelState.LOST:
+			var unlocked_after_loss := false if debug_run else profile.grant_run_unlock()
+			defeat_notice = "Этап %d/%d · победы %d" % [run.stage, RunMap.ROW_COUNT, run.victories()]
+			if unlocked_after_loss:
+				defeat_notice += "   ·   Можно открыть новую шашку!"
+			_show_defeat()
+			return
 
-	var rail_available := run.rail_slots.size() < PURCHASED_RAIL_SLOTS.size()
-	reward_choices = run.offer(profile.abilities(), profile.potions(), rail_available, rng)
+	run_map.complete_node(run.current_node_id)
+	if run.is_miniboss or run.is_boss:
+		await _show_relic_banner()
+	if run.is_boss:
+		var unlocked_after_win := false if debug_run else profile.grant_run_unlock()
+		var win_notice := "Босс повержен! Вам дался релик!"
+		if unlocked_after_win:
+			win_notice += "   ·   Можно открыть новую шашку!"
+		await _return_to_menu(win_notice)
+		return
+
+	reward_note = "Бой %d/%d пройден" % [run.stage, RunMap.ROW_COUNT]
+	if run.is_miniboss:
+		reward_note += "   ·   Вам дался релик!"
+	reward_choices = run.offer(profile.abilities(), rng)
 	_show_rewards()
+
+
+func _show_round_banner(text_value: String) -> void:
+	if round_title_tween != null:
+		round_title_tween.kill()
+	round_title.text = text_value
+	round_title.scale = Vector2(0.75, 0.55)
+	round_title.rotation_degrees = -5.0
+	round_title.modulate.a = 0.0
+	round_title.show()
+	round_title_tween = round_title.create_tween().set_ignore_time_scale(true).set_parallel()
+	round_title_tween.tween_property(round_title, "scale", Vector2.ONE, 0.30).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	round_title_tween.tween_property(round_title, "rotation_degrees", 0.0, 0.25).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	round_title_tween.tween_property(round_title, "modulate:a", 1.0, 0.14)
+	round_title_tween.chain().tween_interval(0.55)
+	round_title_tween.chain().tween_property(round_title, "modulate:a", 0.0, 0.25)
+	round_title_tween.chain().tween_callback(round_title.hide)
+
+
+func _show_relic_banner() -> void:
+	relic_banner_label.text = "Вам дался релик!"
+	relic_banner.modulate.a = 0.0
+	relic_banner.show()
+	var tween := relic_banner.create_tween().set_ignore_time_scale(true)
+	tween.tween_property(relic_banner, "modulate:a", 1.0, 0.22)
+	tween.tween_interval(1.25)
+	tween.tween_property(relic_banner, "modulate:a", 0.0, 0.25)
+	await tween.finished
+	relic_banner.hide()
+
+
+func _show_map(drop_delay := 0.04) -> void:
+	phase = "map"
+	_end_player_drag()
+	_clear_round()
+	rails.set_slots([])
+	match_hud.hide()
+	beaver.hide()
+	_set_elite_atmosphere(false)
+	board_pivot.rotation.y = 0.0
+	camera_view_target = 0.74
+	run_map.show()
+	run_map.present_step(drop_delay)
+	_on_map_node_hovered({})
+	map_tooltip.show()
+
+
+func _play_map_sound(stream: AudioStream, volume_db: float, pitch: float) -> void:
+	if stream == null:
+		return
+	var player := AudioStreamPlayer.new()
+	player.stream = stream
+	player.volume_db = volume_db
+	player.pitch_scale = pitch
+	add_child(player)
+	player.finished.connect(player.queue_free)
+	player.play()
+
+
+func _on_map_token_landed(node: Dictionary, bounce_index: int) -> void:
+	if phase != "map":
+		return
+	if bounce_index == 0:
+		if node.kind == "boss":
+			_play_map_sound(checker_strike_sound.stream, 1.0, 0.72)
+			_play_map_sound(checker_hit_sound.stream, 0.0, 0.68)
+		elif node.kind == "chest":
+			_play_map_sound(checker_hit_sound.stream, -1.0, 1.12)
+		else:
+			_play_map_sound(checker_hit_sound.stream, -1.5, rng.randf_range(0.88, 1.04))
+	else:
+		_play_map_sound(checker_hit_sound.stream, -10.5, rng.randf_range(1.06, 1.18))
+
+
+func _rounds_word(count: int) -> String:
+	return "раунд" if count == 1 else ("раунда" if count in [2, 3, 4] else "раундов")
+
+
+func _on_map_node_hovered(node: Dictionary) -> void:
+	if phase != "map":
+		return
+	if node.is_empty():
+		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
+		if run_map.is_boss_step():
+			map_tooltip_title.text = "Этап %d/%d · Финальный босс" % [run_map.current_step(), RunMap.ROW_COUNT]
+			map_tooltip_detail.text = "Наведи на большую фишку босса на столе и нажми, чтобы начать решающий бой."
+		else:
+			map_tooltip_title.text = "Этап %d/%d · Выбери фишку" % [run_map.current_step(), RunMap.ROW_COUNT]
+			map_tooltip_detail.text = "Наведи на одну из трёх фишек на столе и нажми, чтобы выбрать."
+		return
+	var available := bool(node.get("available", false))
+	Input.set_default_cursor_shape(Input.CURSOR_POINTING_HAND if available else Input.CURSOR_ARROW)
+	if node.kind == "chest":
+		map_tooltip_title.text = "Золотой сундук · Этап %d/%d" % [node.step, RunMap.ROW_COUNT]
+		map_tooltip_detail.text = "Выбор из 3 усилений шашек." + (" Нажми, чтобы открыть." if available else "")
+		return
+	var prefix := "Бой"
+	if node.kind == "miniboss":
+		prefix = "Мини-босс (релик)"
+	elif node.kind == "boss":
+		prefix = "БОСС (релик)"
+	map_tooltip_title.text = "%s · %s (%d/%d)" % [prefix, node.rival_name, node.step, RunMap.ROW_COUNT]
+	var rounds: int = node.round_limit
+	map_tooltip_detail.text = "Стратегия: «%s» · %d шашек · %d %s\n%s" % [
+		node.strategy_name, node.enemy_positions.size(), rounds, _rounds_word(rounds), node.strategy_desc
+	]
+
+
+func _on_map_node_selected(node: Dictionary) -> void:
+	if phase != "map":
+		return
+	phase = "transition"
+	Input.set_default_cursor_shape(Input.CURSOR_ARROW)
+	_play_map_sound(checker_hit_sound.stream, -2.5, 1.16)
+	await run_map.play_pick_animation(node.id)
+	run_map.deactivate()
+	run_map.hide()
+	map_tooltip.hide()
+	if node.kind == "chest":
+		run_map.complete_node(node.id)
+		reward_choices = run.offer(profile.abilities(), rng)
+		reward_note = "Сундук · Выбери усиление шашки"
+		_show_rewards()
+		return
+	run.set_encounter(node)
+	await _blink(true)
+	_switch_opponent()
+	beaver.show()
+	_prepare_round()
+	camera_view = OPENING_VIEW
+	camera_view_target = OPENING_VIEW
+	cursor_camera_offset = Vector2.ZERO
+	camera.transform = _table_camera_transform()
+	await _blink(false)
+	_begin_round_play()
+
+
+func _find_case_lid() -> Node3D:
+	return reward_case.find_child("LidPivot", true, false) as Node3D
+
+
+func _ensure_reward_case() -> void:
+	if is_instance_valid(reward_case):
+		return
+	reward_case = REWARD_CASE_SCENE.instantiate() as Node3D
+	add_child(reward_case)
+	reward_case.position = REWARD_CASE_POSITION
+	reward_case.rotation = REWARD_CASE_ROTATION
+	reward_case.scale = Vector3.ONE * REWARD_CASE_SCALE
+	reward_case_lid = _find_case_lid()
+
+
+func _reward_camera_transform() -> Transform3D:
+	var area := get_viewport().get_visible_rect().size
+	var aspect := area.x / maxf(area.y, 1.0)
+	var target := REWARD_CASE_POSITION + Vector3(0.0, 0.14, -0.05)
+	var distance := maxf(1.0, 1.45 / aspect)
+	var vantage := target + Vector3(0.0, 1.38, 1.05) * distance
+	return Transform3D(Basis.IDENTITY, vantage).looking_at(target)
 
 
 func _show_rewards() -> void:
 	phase = "reward"
 	match_hud.hide()
-	await presentation.show_rewards(reward_choices, reward_note)
+	_clear_round()
+	_ensure_reward_case()
+	reward_case.position = REWARD_CASE_POSITION
+	reward_case.rotation = REWARD_CASE_ROTATION
+	reward_case.scale = Vector3.ONE * REWARD_CASE_SCALE
+	if is_instance_valid(reward_case_lid):
+		reward_case_lid.rotation.x = 0.0
+	reward_case.show()
+	presentation.show_rewards(reward_choices, reward_note, reward_case)
+	var reveal := create_tween().set_parallel().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	reveal.tween_property(camera, "transform", _reward_camera_transform(), 0.65)
+	if is_instance_valid(reward_case_lid):
+		reveal.tween_property(reward_case_lid, "rotation:x", REWARD_CASE_OPEN_ANGLE, 0.48).set_delay(0.14)
+	await reveal.finished
+	presentation.enable_rewards()
 
+
+func _hide_rewards() -> void:
+	presentation.hide_rewards()
+	var reverse := create_tween().set_parallel().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	if is_instance_valid(reward_case_lid):
+		reverse.tween_property(reward_case_lid, "rotation:x", 0.0, 0.28)
+	reverse.tween_property(camera, "transform", _table_camera_transform(), 0.38)
+	await reverse.finished
+	reward_case.hide()
 
 
 func _choose_reward(index: int) -> void:
@@ -1870,18 +2495,25 @@ func _choose_reward(index: int) -> void:
 	if pending_reward.kind == Run.Reward.RAIL:
 		run.rail_slots.append(PURCHASED_RAIL_SLOTS[run.rail_slots.size()])
 		pending_reward = {}
-		await presentation.hide_rewards()
-		await _advance_with_blink(reward_advances)
+		await _hide_rewards()
+		await _return_to_map_with_blink()
 		return
-	_prepare_round()
+	_prepare_player_placement_board()
 	camera_view_target = 0.89
-	await presentation.hide_rewards()
+	await _hide_rewards()
 	phase = "placement"
 	placement_hint.text = _placement_message()
 	placement_hint.show()
 	if pending_reward.kind == Run.Reward.ABILITY:
 		for piece in pieces:
 			piece.show_turn_aura(true)
+
+
+func _prepare_player_placement_board() -> void:
+	_clear_round()
+	rails.set_slots(run.rail_slots)
+	for slot in run.positions.size():
+		_make_piece(0, run.roster[slot], run.positions[slot], slot)
 
 
 func _build_placement_marker() -> void:
@@ -1979,8 +2611,19 @@ func _place_reward(cursor: Vector2) -> bool:
 			run.positions.append(Vector3(point.x, PIECE_Y, point.z))
 			run.roster.append(Checker.Icon.NONE)
 	_leave_placement()
-	_advance_with_blink(reward_advances)
+	_return_to_map_with_blink()
 	return true
+
+
+func _return_to_map_with_blink() -> void:
+	phase = "transition"
+	await _blink(true)
+	_show_map(0.14)
+	camera_view = 0.74
+	camera_view_target = 0.74
+	cursor_camera_offset = Vector2.ZERO
+	camera.transform = _table_camera_transform()
+	await _blink(false)
 
 
 func _leave_placement() -> void:
@@ -1998,7 +2641,7 @@ func _cancel_placement() -> void:
 
 
 func _can_jump_to_debug_stage() -> bool:
-	return (phase in ["aim", "placement"]
+	return (phase in ["aim", "placement", "map"]
 		or (phase == "menu" and presentation.mode == "menu")
 		or (phase == "reward" and presentation.rewards_are_ready()))
 
@@ -2010,8 +2653,11 @@ func _jump_to_debug_stage(stage: int) -> void:
 	var previous_phase := phase
 	phase = "transition"
 	_end_player_drag()
+	run_map.deactivate()
+	run_map.hide()
+	map_tooltip.hide()
 	if previous_phase == "reward":
-		await presentation.hide_rewards()
+		await _hide_rewards()
 	elif previous_phase == "placement":
 		_leave_placement()
 	await _blink(true)
@@ -2031,10 +2677,7 @@ func _advance_with_blink(next_opponent: bool) -> void:
 	if next_opponent:
 		run.advance_opponent()
 		_switch_opponent()
-	var opponent_upgrade := run.upgrade_opponent(FORMATION.size(), profile.abilities(), rng)
-	run.round_number += 1
 	_prepare_round()
-	match_hud.show_opponent_upgrade(opponent_upgrade)
 	camera_view = OPENING_VIEW
 	camera_view_target = OPENING_VIEW
 	cursor_camera_offset = Vector2.ZERO
@@ -2043,10 +2686,30 @@ func _advance_with_blink(next_opponent: bool) -> void:
 	_begin_round_play()
 
 
-func _return_to_menu(notice: String) -> void:
+func _show_defeat() -> void:
+	phase = "defeat"
+	_end_player_drag()
+	if round_title_tween != null:
+		round_title_tween.kill()
+	round_title.hide()
+	match_hud.hide()
+	if defeat_notice.is_empty():
+		defeat_notice = "Уровень %d · победы %d/%d" % [run.stage, run.victories(), run.wins_required()]
+	defeat_screen.show_defeat(run.stage, run.challenge(), run.victories(), run.wins_required(), run.scores)
+
+
+func _on_defeat_return() -> void:
+	if phase != "defeat":
+		return
+	await _return_to_menu(defeat_notice, 0.0)
+
+
+func _return_to_menu(notice: String, delay := 0.40) -> void:
 	phase = "transition"
-	await get_tree().create_timer(0.40).timeout
+	if delay > 0.0:
+		await get_tree().create_timer(delay).timeout
 	await _blink(true)
+	defeat_screen.dismiss()
 	_clear_round()
 	rails.set_slots([])
 	match_hud.hide()
@@ -2065,10 +2728,13 @@ func _blink(closing: bool) -> void:
 func _bot_shoot() -> void:
 	phase = "windup"
 	await beaver.wait_for_stance()
+	if phase != "windup":
+		return
 	var elite := run.is_elite()
-	var difficulty: ShotPlanner.Difficulty = ShotPlanner.Difficulty.EXPERT if elite else OPPONENT_DIFFICULTIES[run.opponent_index()]
 	var shot := await shot_planner.choose(beaver, board_pivot, rails, zones, pieces,
-		SHOT_IMPULSE, difficulty, run.completed_turns, rng, elite)
+		SHOT_IMPULSE, run.ai_skill(), run.completed_turns, rng, elite, sniper_targets[1])
+	if phase != "windup":
+		return
 	if shot == null:
 		_begin_shot_resolution()
 		return
@@ -2076,12 +2742,21 @@ func _bot_shoot() -> void:
 	if is_instance_valid(piece) and not piece.is_queued_for_deletion():
 		beaver_voice.speak_if_idle(&"aim")
 		var ready := await beaver.wind_up(piece.global_position, shot.direction, shot.setup, piece.size_scale)
+		if phase != "windup":
+			if ready:
+				beaver.recover()
+			return
 		if ready and is_instance_valid(piece) and not piece.is_queued_for_deletion():
 			var hit := await beaver.strike(piece.global_position, shot.direction, piece.size_scale)
+			if phase != "windup":
+				beaver.recover()
+				return
 			if hit and is_instance_valid(piece) and not piece.is_queued_for_deletion():
 				_shoot(piece, shot.direction, shot.strength)
 				beaver.recover(shot.direction)
 				return
 		if ready:
 			await beaver.recover()
+	if phase != "windup":
+		return
 	_begin_shot_resolution()

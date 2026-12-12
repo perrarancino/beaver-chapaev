@@ -8,6 +8,8 @@ const BLUE_BEAVER_MODEL := "res://assets/beaver/blue/beaver.glb"
 const BLUE_BEAVER_MATERIAL := "res://assets/beaver/blue/beaver_material.tres"
 const CHEF_BEAVER_MODEL := "res://assets/beaver/chef/beaver.glb"
 const CHEF_BEAVER_MATERIAL := "res://assets/beaver/chef/beaver_material.tres"
+const BOSS_BEAVER_MODEL := "res://assets/beaver/boss/beaver.glb"
+const BOSS_BEAVER_MATERIAL := "res://assets/beaver/boss/beaver_material.tres"
 const EYE_SHADER := preload("res://assets/beaver/beaver_eye.gdshader")
 const IDLE_PAW_DIRECTION := Vector3(0, -0.985, 0.173)
 const SHOULDER_OFFSET := 1.31
@@ -25,6 +27,7 @@ const NOSE_POINTS := [
 	Vector3(0.0703, 0.3266, 0.5886),
 	Vector3(0.0728, 0.3105, 0.4697),
 	Vector3(0.0883, 0.3979, 0.5348),
+	Vector3(0.0117, 0.3314, 0.4470),
 ]
 const NOSE_PULL_LIMIT := 0.83
 
@@ -33,7 +36,7 @@ class ShotSetup:
 	var arm: int
 	var cost: float
 
-enum Opponent { ORIGINAL, BLUE, CHEF }
+enum Opponent { ORIGINAL, BLUE, CHEF, BOSS }
 
 enum Joint { UPPER, LOWER, END, FINGERTIP }
 
@@ -100,7 +103,7 @@ func _ready() -> void:
 	var material_path := BEAVER_MATERIAL
 	var sole_offset := 0.156
 	if not Engine.is_editor_hint():
-		_voice.select_opponent(opponent, enraged)
+		_voice.select_opponent(Opponent.BLUE if opponent == Opponent.BOSS else opponent, enraged)
 	match opponent:
 		Opponent.BLUE:
 			_replace_model(load(BLUE_BEAVER_MODEL) as PackedScene)
@@ -112,10 +115,14 @@ func _ready() -> void:
 			sole_offset = 0.174
 			position.z -= 0.14
 			_arm_extension += 0.035
-	# The shared rig has different sole heights on the three meshes.
+		Opponent.BOSS:
+			_replace_model(load(BOSS_BEAVER_MODEL) as PackedScene)
+			material_path = BOSS_BEAVER_MATERIAL
+			sole_offset = 0.156
+	# Variants share a rig with slightly different sole heights.
 	_model.position.y += sole_offset
 	_rig = _model.get_node("Rig/Skeleton3D")
-	_body = _rig.get_node("Body")
+	_body = _model.find_child("Body", true, false) as MeshInstance3D
 	var material := load(material_path) as ShaderMaterial
 	_face = material.duplicate() as ShaderMaterial
 	if OS.has_feature("web"):
@@ -200,7 +207,12 @@ func _setup_eyes() -> void:
 			fur_centers = [Vector2(1241, 803), Vector2(988, 803)]
 			atlas_axes = [Vector2.RIGHT, Vector2.RIGHT]
 			iris = Color("805019")
+		Opponent.BOSS:
+			fur_centers = [Vector2(940, 860), Vector2(1060, 860)]
+			atlas_axes = [Vector2.RIGHT, Vector2.RIGHT]
+			iris = Color("aa6832")
 	var names: Array[StringName] = [&"LeftEye", &"RightEye"]
+	var fur_texture: Texture2D = _face.get_shader_parameter("albedo_texture")
 	var head_skin := Skin.new()
 	for i in names.size():
 		var eye := _model.find_child(names[i], true, false) as MeshInstance3D
@@ -211,7 +223,7 @@ func _setup_eyes() -> void:
 		var axis: Vector2 = atlas_axes[i].normalized()
 		var material := ShaderMaterial.new()
 		material.shader = EYE_SHADER
-		material.set_shader_parameter("fur_texture", _face.get_shader_parameter("albedo_texture"))
+		material.set_shader_parameter("fur_texture", fur_texture)
 		material.set_shader_parameter("fur_center", fur_centers[i] / 2048.0)
 		material.set_shader_parameter("fur_axis", axis)
 		material.set_shader_parameter("iris_color", iris)
@@ -532,7 +544,6 @@ func _pose_reach(weight: float) -> void:
 		_pose_foot(index, _foot_rest[index])
 
 
-# Store each foot in board space until its next step, so the support foot stays planted.
 func _walk_to(goal: Vector3) -> void:
 	var start := _stance
 	goal.y = maxf(goal.y, MIN_STANCE_RADIUS)

@@ -27,12 +27,15 @@ class Disc:
 	var power: float
 	var fuse := -1.0
 	var exploded: bool
+	var blast_cooldown := 0
+	var immovable := false
+	var can_float := false
+	var launch_dir := Vector3.ZERO
 	var spin := 0.0
 	var visited: int
 	var boost := true
 	var active := true
 	var hovering: bool
-	var can_hover: bool
 
 	func _init(source: Checker) -> void:
 		piece = source
@@ -43,11 +46,13 @@ class Disc:
 		damp = source.planar_body.linear_damp
 		power = source.zone_power
 		exploded = source.exploded
+		blast_cooldown = source.blast_cooldown
+		immovable = source.is_immovable()
+		can_float = source.can_trigger_float()
 		bounce = source.contact_material.bounce
 		friction = source.contact_material.friction
 		visited = source.zone_hits
-		hovering = source.hovering
-		can_hover = source.ability == Checker.Icon.FLOATING and not source.float_used
+		hovering = source.airborne
 
 
 func trace(piece: Checker, velocity: Vector3, spin: float, pieces: Array[Checker],
@@ -60,6 +65,9 @@ func trace(piece: Checker, velocity: Vector3, spin: float, pieces: Array[Checker
 		return path
 	shooter.velocity = velocity
 	shooter.spin = spin
+	shooter.immovable = false
+	shooter.launch_dir = velocity.slide(Vector3.UP).normalized()
+	var shooter_is_sniper := piece.ability == Checker.Icon.SNIPER
 	var discs: Array[Disc] = [shooter]
 	for other in pieces:
 		if other != piece and not other.falling and not other.is_intangible():
@@ -101,6 +109,13 @@ func trace(piece: Checker, velocity: Vector3, spin: float, pieces: Array[Checker
 					if not slow:
 						slow_start = tick + 2
 					slow_end = tick + 2 + ceili(ActionCamera.CLOSEUP_DURATION * ticks_per_second)
+				if shooter_is_sniper and (a == shooter or b == shooter):
+					var other := b if a == shooter else a
+					if not other.immovable and absf(shooter.launch_dir.dot(normal)) < 0.32:
+						var speed := shooter.velocity.length()
+						if speed > Checker.IMPACT_SPEED:
+							shooter.velocity = shooter.launch_dir * speed
+							shooter.spin = 0.0
 				if a == shooter:
 					path.impacts.append(a.previous)
 				if not _trigger_contact(a, b):
@@ -148,11 +163,15 @@ func _collide(a: Disc, b: Disc, delta: float, slop: float, bias: float) -> bool:
 		return false
 	var distance := sqrt(distance_squared)
 	var normal := offset / distance
-	var inverse_mass := 1.0 / a.mass + 1.0 / b.mass
+	var inv_a := 0.0 if a.immovable else 1.0 / a.mass
+	var inv_b := 0.0 if b.immovable else 1.0 / b.mass
+	var inverse_mass := inv_a + inv_b
+	if inverse_mass <= 0.0:
+		return false
 	# The rigid body solver corrects overlap separately from its velocity impulse.
 	var correction := normal * (maxf(clearance - distance - slop, 0.0) * bias / inverse_mass)
-	a.point -= correction / a.mass
-	b.point += correction / b.mass
+	a.point -= correction * inv_a
+	b.point += correction * inv_b
 	var closing := (a.velocity - b.velocity).dot(normal)
 	if closing <= 0.0:
 		return false
@@ -165,24 +184,31 @@ func _collide(a: Disc, b: Disc, delta: float, slop: float, bias: float) -> bool:
 	var grip := minf(a.friction, b.friction) * impulse
 	var tangential_impulse := clampf(slip / (3.0 * inverse_mass), -grip, grip)
 	var transfer := normal * impulse + tangent * tangential_impulse
-	a.velocity -= transfer / a.mass
-	b.velocity += transfer / b.mass
-	a.spin -= 2.0 * tangential_impulse / (a.mass * a.radius)
-	b.spin -= 2.0 * tangential_impulse / (b.mass * b.radius)
-	a.point -= transfer * (delta / a.mass)
-	b.point += transfer * (delta / b.mass)
+	a.velocity -= transfer * inv_a
+	b.velocity += transfer * inv_b
+	if not a.immovable:
+		a.spin -= 2.0 * tangential_impulse * inv_a / a.radius
+	if not b.immovable:
+		b.spin -= 2.0 * tangential_impulse * inv_b / b.radius
+	a.point -= transfer * (delta * inv_a)
+	b.point += transfer * (delta * inv_b)
 	return true
 
 
 func _trigger_contact(a: Disc, b: Disc) -> bool:
 	if a.piece.glued or b.piece.glued:
 		return false
+	if a.can_float or b.can_float:
+		return false
 	for disc in [a, b]:
 		match disc.piece.ability:
-			Checker.Icon.STICKY, Checker.Icon.LIGHTNING:
+			Checker.Icon.LIGHTNING:
 				return false
+			Checker.Icon.STICKY:
+				if a.piece.side != b.piece.side:
+					return false
 			Checker.Icon.EXPLOSIVE:
-				if not disc.exploded and disc.fuse < 0.0:
+				if not disc.exploded and disc.blast_cooldown <= 0 and disc.fuse < 0.0:
 					disc.fuse = Checker.FUSE_DURATION
 	return true
 
@@ -198,7 +224,8 @@ func _advance(disc: Disc, delta: float, rails: Rails, zones: Zones, path: Path) 
 	if rail:
 		disc.point = disc.previous + direction * rail.distance - rail.normal * 0.006
 		if disc.velocity.dot(rail.normal) > Rails.MIN_BOUNCE_SPEED:
-			disc.velocity = Rails.reflected_velocity(disc.velocity, rail.normal, disc.boost)
+			var boost := disc.boost or disc.piece.ability == Checker.Icon.RUBBER
+			disc.velocity = Rails.reflected_velocity(disc.velocity, rail.normal, boost)
 			disc.boost = false
 			if path:
 				_append_point(path, disc.point)
@@ -227,12 +254,9 @@ func _advance(disc: Disc, delta: float, rails: Rails, zones: Zones, path: Path) 
 					_apply_power(disc)
 			zone = zones.first_entry(disc.previous, disc.point, visited)
 	if disc.point.length_squared() <= Rails.TABLE_RADIUS * Rails.TABLE_RADIUS:
-		disc.hovering = false
-	elif disc.can_hover:
-		disc.can_hover = false
-		disc.hovering = true
+		pass
 	elif disc.hovering:
-		var limit := Rails.TABLE_RADIUS + Checker.FLOAT_RANGE * disc.power
+		var limit := Rails.TABLE_RADIUS - disc.radius - 0.04
 		if disc.point.length_squared() > limit * limit:
 			disc.point = disc.point.normalized() * limit
 			disc.velocity = disc.velocity.slide(disc.point.normalized())
@@ -248,7 +272,7 @@ func _brake(disc: Disc, delta: float) -> void:
 	var room := INF
 	if disc.hovering:
 		room = maxf(Rails.ray_exit_distance(_plane(disc.point), _plane(disc.velocity.normalized()),
-			Rails.TABLE_RADIUS + Checker.FLOAT_RANGE * disc.power), 0.04)
+			Rails.TABLE_RADIUS - disc.radius - 0.04), 0.04)
 	disc.velocity = disc.velocity.move_toward(Vector3.ZERO,
 		Checker.braking(disc.velocity.length_squared(), disc.friction, room) * delta)
 
@@ -256,13 +280,12 @@ func _brake(disc: Disc, delta: float) -> void:
 func _apply_power(disc: Disc) -> void:
 	disc.power = Zones.POWER_MULTIPLIER
 	match disc.piece.ability:
-		Checker.Icon.SNOWFLAKE:
-			disc.friction = Checker.ICE_FRICTION / Zones.POWER_MULTIPLIER
-			disc.damp = 0.04 / Zones.POWER_MULTIPLIER
+		Checker.Icon.SNIPER:
+			disc.damp = Checker.SNIPER_DAMP / Zones.POWER_MULTIPLIER
 		Checker.Icon.ARMORED:
 			disc.mass = Checker.ARMORED_MASS * Zones.POWER_MULTIPLIER
 		Checker.Icon.RUBBER:
-			disc.bounce = minf(0.96, Checker.RUBBER_BOUNCE * Zones.POWER_MULTIPLIER)
+			disc.bounce = minf(0.98, Checker.RUBBER_BOUNCE * Zones.POWER_MULTIPLIER)
 
 
 func _append_point(path: Path, point: Vector3) -> void:

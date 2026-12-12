@@ -7,6 +7,8 @@
 [ext_resource type="AudioStream" uid="uid://5ydy4qo6mscs" path="res://assets/FX/audio/checker_hit.wav" id="checker_hit_audio"]
 [ext_resource type="AudioStream" uid="uid://d1butmrghr7op" path="res://assets/FX/audio/checker_lightning.wav" id="checker_lightning_audio"]
 [ext_resource type="AudioStream" uid="uid://dx0rje1nhhgcf" path="res://assets/FX/audio/checker_strike.wav" id="checker_strike_audio"]
+[ext_resource type="PackedScene" path="res://defeat_screen.tscn" id="defeat_screen"]
+[ext_resource type="PackedScene" path="res://forest_intro.tscn" id="forest_intro"]
 [ext_resource type="Script" uid="uid://5lje83w63i6o" path="res://game.gd" id="game"]
 [ext_resource type="PackedScene" uid="uid://bvf45jm16yfmn" path="res://assets/izba/river_lodge.tscn" id="izba"]
 [ext_resource type="PackedScene" path="res://assets/lilith/lilith.tscn" id="lilith"]
@@ -133,3 +135,8 @@ visible = false
 material_override = SubResource("arrow_material")
 cast_shadow = 0
 mesh = SubResource("arrow_plane")
+
+[node name="DefeatScreen" parent="." unique_id=401153378 instance=ExtResource("defeat_screen")]
+
+[node name="ForestIntro" parent="." unique_id=1048928508 instance=ExtResource("forest_intro")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 300, 0, 0)
