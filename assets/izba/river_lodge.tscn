@@ -144,6 +144,9 @@ visible = false
 [node name="Firebox | rounded jamb brick_009" parent="WinterLodge" index="28"]
 visible = false
 
+[node name="Knotted rug fringe" parent="WinterLodge" index="34"]
+visible = false
+
 [node name="Open pine shelf" parent="WinterLodge" index="39"]
 position = Vector3(4.44, -2.11, -4.15)
 rotation = Vector3(0, -1.35, 0)

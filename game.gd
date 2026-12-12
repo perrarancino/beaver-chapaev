@@ -226,6 +226,8 @@ func _ready() -> void:
 		# The room still receives shadows from the board, pieces and beaver.
 		for mesh: MeshInstance3D in $Izba.find_children("*", "MeshInstance3D", true, false):
 			mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_enable_anisotropic_filtering($Izba)
+	_enable_anisotropic_filtering($BoardPivot/Table)
 	lilith.configure_table(board_pivot.global_position + Vector3.UP * BOARD_TOP, TABLE_RADIUS, rails)
 	_build_ui()
 	_build_preview()
@@ -262,10 +264,22 @@ func _ready() -> void:
 func _update_web_render_scale() -> void:
 	var vp := get_viewport()
 	var h := float(vp.size.y)
-	if h > 1080.0:
-		vp.scaling_3d_scale = clampf(1080.0 / h, 0.65, 1.0)
+	if h > 1440.0:
+		vp.scaling_3d_scale = clampf(1440.0 / h, 0.67, 1.0)
 	else:
 		vp.scaling_3d_scale = 1.0
+
+
+func _enable_anisotropic_filtering(root: Node) -> void:
+	for mesh_node: MeshInstance3D in root.find_children("*", "MeshInstance3D", true, false):
+		if mesh_node.material_override is BaseMaterial3D:
+			(mesh_node.material_override as BaseMaterial3D).texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+		if mesh_node.mesh == null:
+			continue
+		for surface in mesh_node.mesh.get_surface_count():
+			var mat := mesh_node.get_active_material(surface) as BaseMaterial3D
+			if mat:
+				mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 
 
 func _prepare_web_opening() -> void:
@@ -304,20 +318,15 @@ func _prepare_web_opening() -> void:
 	checker_trails.warm_up(selected)
 	selected = null
 	strike_effects.warm_up(Vector3(0.0, BOARD_TOP, 0.0))
-	var knockout_probe := MeshInstance3D.new()
-	var probe_mesh := SphereMesh.new()
-	probe_mesh.radius = 0.05
-	probe_mesh.height = 0.10
-	var probe_mat := ShaderMaterial.new()
-	probe_mat.shader = Checker.KNOCKOUT_DISSOLVE
-	probe_mat.set_shader_parameter("knockout_noise", Checker.KNOCKOUT_NOISE)
-	knockout_probe.mesh = probe_mesh
-	knockout_probe.material_override = probe_mat
-	knockout_probe.position = Vector3(0.0, BOARD_TOP + 0.12, 0.0)
-	knockout_probe.set_instance_shader_parameter("knockout_progress", 0.35)
-	knockout_probe.set_instance_shader_parameter("knockout_u", Vector4(1.0, 0.0, 0.0, 0.0))
-	knockout_probe.set_instance_shader_parameter("knockout_v", Vector4(0.0, 0.0, 1.0, 0.0))
-	board_pivot.add_child(knockout_probe)
+	var knockout_probes: Array[Checker] = []
+	for probe_pos: Vector3 in [Vector3(0.0, PIECE_Y, 0.0), Vector3(TABLE_RADIUS + 0.15, TABLE_TOP - 0.15, 0.2)]:
+		var probe := DARK_PIECE.instantiate() as Checker
+		probe.position = probe_pos
+		board_pivot.add_child(probe)
+		probe.leave_board(Vector3.FORWARD)
+		probe.animate_fall(0.5, TABLE_TOP, TABLE_RADIUS, FLOOR_Y, ROOM_FLOOR)
+		knockout_probes.append(probe)
+	var popup_probe := _label(score_popups, "+1234567890", roundi(20.0 * match_hud.readability_scale), MatchHud.PLAYER_COLOR)
 	_set_blink(0.01)
 	run_map.generate(rng)
 	run_map.show()
@@ -337,7 +346,10 @@ func _prepare_web_opening() -> void:
 	aim_arrow.hide()
 	checker_trails.clear()
 	strike_effects.clear()
-	knockout_probe.queue_free()
+	for probe in knockout_probes:
+		board_pivot.remove_child(probe)
+		probe.queue_free()
+	popup_probe.queue_free()
 	_set_blink(0.0)
 	run_map.deactivate()
 	run_map.hide()
