@@ -1,8 +1,8 @@
 class_name Checker
 extends Node3D
 
-const RADIUS := 0.155
-const HALF_HEIGHT := 0.068
+const RADIUS := 0.1705
+const HALF_HEIGHT := 0.0748
 const PIXELS_PER_UNIT := 100.0
 const SLIDE_GRAVITY := 9.8
 const TABLE_FRICTION := 5.4
@@ -92,9 +92,9 @@ const LUCKY_ROLLS: Array[Icon] = [
 	Icon.GHOST, Icon.SNIPER, Icon.EXPLOSIVE, Icon.ARMORED, Icon.SNOWFLAKE,
 	Icon.FLOATING, Icon.LIGHTNING, Icon.STICKY, Icon.RUBBER, Icon.UNSTOPPABLE,
 ]
-const ICON_RADIUS := 0.101
-const ICON_DEPTH := 0.029
-const ICON_SEAT := 0.047
+const ICON_RADIUS := 0.1111
+const ICON_DEPTH := 0.0319
+const ICON_SEAT := 0.0517
 const ICON_MODELS := {
 	Icon.FLOATING: preload("res://assets/checkers/floating_emblem.glb"),
 	Icon.LIGHTNING: preload("res://assets/checkers/lightning.fbx"),
@@ -541,7 +541,7 @@ func _update_visual_pose() -> void:
 	visual.position.y = base_shift + sin(_hover_time * 4.1) * 0.014 * wind_lift
 	if turn_aura:
 		turn_aura.scale = Vector3.ONE * _visual_size
-		turn_aura.position.y = -0.052 * _visual_size + base_shift
+		turn_aura.position.y = -0.0572 * _visual_size + base_shift
 	if status_fx:
 		status_fx.position.y = visual.position.y
 		status_fx.scale = Vector3.ONE * _visual_size

@@ -27,7 +27,7 @@ shader_parameter/frame_texture = ExtResource("aura_frame")
 
 [sub_resource type="PlaneMesh" id="turn_aura_plane"]
 material = SubResource("turn_aura_material")
-size = Vector2(0.52, 0.52)
+size = Vector2(0.572, 0.572)
 
 [node name="Checker" instance=ExtResource("checker")]
 
@@ -42,7 +42,7 @@ material_override = SubResource("insert_body")
 material_override = SubResource("insert_face")
 
 [node name="TurnAura" type="MeshInstance3D" parent="." index="2"]
-position = Vector3(0, -0.052, 0)
+position = Vector3(0, -0.0572, 0)
 visible = false
 cast_shadow = 0
 mesh = SubResource("turn_aura_plane")

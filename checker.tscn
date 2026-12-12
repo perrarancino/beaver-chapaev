@@ -3,7 +3,7 @@
 [ext_resource type="Script" path="res://checker.gd" id="script"]
 
 [sub_resource type="CircleShape2D" id="shape"]
-radius = 15.5
+radius = 17.05
 
 [sub_resource type="PhysicsMaterial" id="wood_contact"]
 resource_local_to_scene = true
@@ -11,9 +11,9 @@ friction = 0.24
 bounce = 0.10
 
 [sub_resource type="CylinderMesh" id="insert_body"]
-top_radius = 0.124
-bottom_radius = 0.124
-height = 0.1
+top_radius = 0.1364
+bottom_radius = 0.1364
+height = 0.11
 radial_segments = 64
 
 [sub_resource type="StandardMaterial3D" id="bronze"]
@@ -23,15 +23,15 @@ roughness = 0.45
 
 [sub_resource type="CylinderMesh" id="insert_trim"]
 material = SubResource("bronze")
-top_radius = 0.111
-bottom_radius = 0.116
-height = 0.004
+top_radius = 0.1221
+bottom_radius = 0.1276
+height = 0.0044
 radial_segments = 64
 
 [sub_resource type="CylinderMesh" id="insert_face"]
-top_radius = 0.105
-bottom_radius = 0.109
-height = 0.004
+top_radius = 0.1155
+bottom_radius = 0.1199
+height = 0.0044
 radial_segments = 64
 
 [node name="Checker" type="Node3D"]
@@ -57,14 +57,14 @@ shape = SubResource("shape")
 [node name="Visual" type="Node3D" parent="."]
 
 [node name="OuterRim" type="MeshInstance3D" parent="Visual"]
-transform = Transform3D(15.5, 0, 0, 0, 0, -15.5, 0, 15.5, 0, 0, -0.008, 0)
+transform = Transform3D(17.05, 0, 0, 0, 0, -17.05, 0, 17.05, 0, 0, -0.0088, 0)
 layers = 3
 
 [node name="InnerInsert" type="Node3D" parent="Visual"]
-position = Vector3(0, 0.042, 0)
+position = Vector3(0, 0.0462, 0)
 
 [node name="Body" type="MeshInstance3D" parent="Visual/InnerInsert"]
-position = Vector3(0, -0.052, 0)
+position = Vector3(0, -0.0572, 0)
 layers = 3
 mesh = SubResource("insert_body")
 
@@ -73,6 +73,6 @@ layers = 3
 mesh = SubResource("insert_trim")
 
 [node name="Face" type="MeshInstance3D" parent="Visual/InnerInsert"]
-position = Vector3(0, 0.004, 0)
+position = Vector3(0, 0.0044, 0)
 layers = 3
 mesh = SubResource("insert_face")

@@ -13,9 +13,6 @@ const OPEN_TIME := 1.1
 const SKIP_TIME := 0.4
 const EYE_HEIGHT := 1.65
 const IZBA_POSITION := Vector2(0.0, -40.0)
-const TERRAIN_X := Vector2(-80.0, 80.0)
-const TERRAIN_Z := Vector2(-135.0, 35.0)
-const TERRAIN_STEP := 2.0
 const FOOTSTEP_VOLUME_DB := -5.0
 
 const SPRUCE_PATHS := [
@@ -41,76 +38,36 @@ const IZBA_MODEL_PATH := "res://assets/forest/izba_exterior.glb"
 @onready var footsteps: AudioStreamPlayer = $Footsteps
 @onready var fall_sound: AudioStreamPlayer = $FallSound
 
-var build_on_ready := true
-var _built := false
-var _building := false
 var _time := 0.0
 var _step := 0.0
 var _playing := false
 var _fall_played := false
 var _skip_at := -1.0
-var _hills := FastNoiseLite.new()
-var _bumps := FastNoiseLite.new()
 
 
 func _ready() -> void:
 	set_process(false)
 	set_process_input(false)
-	_hills.seed = 11
-	_hills.frequency = 0.017
-	_bumps.seed = 5
-	_bumps.frequency = 0.06
 	(footsteps.stream as AudioStreamMP3).loop = true
 	if OS.has_feature("web"):
 		$Moon.directional_shadow_max_distance = 24.0
-		snow.amount = 2200
-		snow.preprocess = 2.0
-		blizzard_gusts.amount = 450
-		blizzard_gusts.preprocess = 1.2
-	if build_on_ready:
-		_build_terrain()
-		_build_forest()
-		_build_props()
-		_build_cabin()
-		_built = true
-
-
-func is_built() -> bool:
-	return _built
-
-
-func build_async() -> void:
-	if _built:
-		return
-	if _building:
-		while not _built and is_inside_tree():
-			await get_tree().process_frame
-		return
-	_building = true
-	_build_terrain()
-	await get_tree().process_frame
-	if not is_inside_tree():
-		_building = false
-		return
-	var web_build := OS.has_feature("web")
-	_scatter_glb_variants("Spruces", SPRUCE_PATHS, 950, 7, 4.1, 46.0, 9.2, Vector2(0.85, 1.45), 0.12, true, 0.04, not web_build)
-	await get_tree().process_frame
-	if not is_inside_tree():
-		_building = false
-		return
-	_scatter_glb_variants("DeadSpruces", [DEAD_SPRUCE_PATH], 55, 23, 4.4, 42.0, 9.5, Vector2(0.85, 1.35), 0.15, false, 0.08, not web_build)
-	await get_tree().process_frame
-	if not is_inside_tree():
-		_building = false
-		return
+		snow.amount = 1400
+		snow.preprocess = 0.4
+		blizzard_gusts.amount = 300
+		blizzard_gusts.preprocess = 0.3
+	_build_forest()
 	_build_props()
-	await get_tree().process_frame
-	if not is_inside_tree():
-		_building = false
-		return
 	_build_cabin()
-	_built = true
-	_building = false
+
+
+func warm_up() -> void:
+	show()
+	fade_layer.show()
+	fade.color.a = 0.0
+	snow.emitting = true
+	blizzard_gusts.emitting = true
+	camera.make_current()
+	_update_camera(0.0)
 
 
 func play() -> void:
@@ -200,13 +157,8 @@ func _update_footsteps() -> void:
 	footsteps.volume_db = FOOTSTEP_VOLUME_DB if level >= 0.999 else linear_to_db(maxf(level, 0.0001)) + FOOTSTEP_VOLUME_DB
 
 
-func terrain_height(x: float, z: float) -> float:
-	var side := smoothstep(4.0, 18.0, absf(x))
-	var mass := _hills.get_noise_2d(x, z) * 0.5 + 0.5
-	var hills := pow(mass, 1.4) * 9.0 * side + _bumps.get_noise_2d(x, z) * 0.7 * side
-	var trail := sin(z * 0.09) * 0.28 + _bumps.get_noise_2d(x * 0.3, z) * 0.22
-	var flat := smoothstep(8.0, 20.0, Vector2(x, z).distance_to(IZBA_POSITION))
-	return (hills + trail) * flat
+func terrain_height(_x: float, _z: float) -> float:
+	return 0.0
 
 
 func _update_camera(delta: float) -> void:
@@ -234,44 +186,10 @@ func _update_camera(delta: float) -> void:
 		clampf(0.28 + smoothstep(1.5, FALL_START, _time) * 0.72, 0.0, 1.0))
 
 
-func _terrain_normal(x: float, z: float) -> Vector3:
-	var e := 0.6
-	return Vector3(terrain_height(x - e, z) - terrain_height(x + e, z), 2.0 * e,
-		terrain_height(x, z - e) - terrain_height(x, z + e)).normalized()
-
-
-func _build_terrain() -> void:
-	var surface := SurfaceTool.new()
-	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var columns := int((TERRAIN_X.y - TERRAIN_X.x) / TERRAIN_STEP)
-	var rows := int((TERRAIN_Z.y - TERRAIN_Z.x) / TERRAIN_STEP)
-	var stride := columns + 1
-	for row in rows + 1:
-		var z := TERRAIN_Z.x + row * TERRAIN_STEP
-		for column in stride:
-			var x := TERRAIN_X.x + column * TERRAIN_STEP
-			surface.set_normal(_terrain_normal(x, z))
-			surface.set_uv(Vector2(x, z) / 6.0)
-			surface.add_vertex(Vector3(x, terrain_height(x, z), z))
-	for row in rows:
-		for column in columns:
-			var i00 := row * stride + column
-			var i10 := i00 + 1
-			var i01 := i00 + stride
-			var i11 := i01 + 1
-			surface.add_index(i00)
-			surface.add_index(i10)
-			surface.add_index(i01)
-			surface.add_index(i10)
-			surface.add_index(i11)
-			surface.add_index(i01)
-	$Ground.mesh = surface.commit()
-
-
 func _scatter_point(rng: RandomNumberGenerator, min_x: float, max_x: float) -> Vector3:
 	var side := -1.0 if rng.randf() < 0.5 else 1.0
 	var x := side * rng.randf_range(min_x, max_x)
-	var z := rng.randf_range(12.0, -105.0)
+	var z := rng.randf_range(8.0, -62.0)
 	return Vector3(x, terrain_height(x, z), z)
 
 
@@ -314,7 +232,7 @@ func _extract_glb_meshes(path: String) -> Array[Dictionary]:
 
 func _scatter_glb_variants(group_name: String, paths: Array, count: int, seed_val: int,
 		min_x: float, max_x: float, izba_clearance: float,
-		scale_range: Vector2, y_sink: float, glades := false, tilt_max := 0.0, cast_shadows := true) -> void:
+		scale_range: Vector2, y_sink: float, tilt_max := 0.0, cast_shadows := true) -> void:
 	var variants: Array[Array] = []
 	var buckets: Array[Array] = []
 	for path: String in paths:
@@ -330,8 +248,6 @@ func _scatter_glb_variants(group_name: String, paths: Array, count: int, seed_va
 		attempts += 1
 		var point := _scatter_point(rng, min_x, max_x)
 		if _near_izba(point, izba_clearance):
-			continue
-		if glades and _bumps.get_noise_2d(point.x * 0.45, point.z * 0.45) > 0.42 and absf(point.x) > 5.0:
 			continue
 		var s := rng.randf_range(scale_range.x, scale_range.y)
 		var sy := s * rng.randf_range(0.88, 1.18)
@@ -356,8 +272,8 @@ func _scatter_glb_variants(group_name: String, paths: Array, count: int, seed_va
 
 func _build_forest() -> void:
 	var web_build := OS.has_feature("web")
-	_scatter_glb_variants("Spruces", SPRUCE_PATHS, 950, 7, 4.1, 46.0, 9.2, Vector2(0.85, 1.45), 0.12, true, 0.04, not web_build)
-	_scatter_glb_variants("DeadSpruces", [DEAD_SPRUCE_PATH], 55, 23, 4.4, 42.0, 9.5, Vector2(0.85, 1.35), 0.15, false, 0.08, not web_build)
+	_scatter_glb_variants("Spruces", SPRUCE_PATHS, 220, 7, 4.1, 24.0, 9.2, Vector2(0.85, 1.45), 0.12, 0.04, not web_build)
+	_scatter_glb_variants("DeadSpruces", [DEAD_SPRUCE_PATH], 20, 23, 4.4, 24.0, 9.5, Vector2(0.85, 1.35), 0.15, 0.08, not web_build)
 
 
 func _build_props() -> void:
@@ -371,8 +287,8 @@ func _build_props() -> void:
 	rock.rings = 5
 	rock.material = rock_material
 	var rocks: Array[Transform3D] = []
-	while rocks.size() < 95:
-		var point := _scatter_point(rng, 2.5, 48.0)
+	while rocks.size() < 40:
+		var point := _scatter_point(rng, 2.5, 24.0)
 		if _near_izba(point, 8.0):
 			continue
 		var size := rng.randf_range(0.45, 1.55)
@@ -388,8 +304,8 @@ func _build_props() -> void:
 	mound.rings = 5
 	mound.material = snow_material
 	var mounds: Array[Transform3D] = []
-	while mounds.size() < 80:
-		var point := _scatter_point(rng, 2.2, 40.0)
+	while mounds.size() < 35:
+		var point := _scatter_point(rng, 2.2, 24.0)
 		if _near_izba(point, 6.5):
 			continue
 		var size := rng.randf_range(0.8, 2.2)
@@ -405,8 +321,8 @@ func _build_props() -> void:
 	stump.rings = 1
 	stump.material = bark_material
 	var stumps: Array[Transform3D] = []
-	while stumps.size() < 36:
-		var point := _scatter_point(rng, 2.6, 36.0)
+	while stumps.size() < 18:
+		var point := _scatter_point(rng, 2.6, 24.0)
 		if _near_izba(point, 8.0):
 			continue
 		var size := rng.randf_range(0.8, 1.5)
@@ -422,8 +338,8 @@ func _build_props() -> void:
 	fallen.rings = 1
 	fallen.material = bark_material
 	var fallen_logs: Array[Transform3D] = []
-	while fallen_logs.size() < 24:
-		var point := _scatter_point(rng, 2.8, 36.0)
+	while fallen_logs.size() < 12:
+		var point := _scatter_point(rng, 2.8, 24.0)
 		if _near_izba(point, 8.5):
 			continue
 		var basis := Basis(Vector3.UP, rng.randf() * TAU) * Basis(Vector3.BACK, PI * 0.5 + rng.randf_range(-0.08, 0.08))

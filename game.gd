@@ -36,7 +36,7 @@ const BOARD_TOP := TABLE_TOP
 const TABLE_RADIUS := Rails.TABLE_RADIUS
 const FLOOR_Y := -2.1
 const ROOM_FLOOR := Rect2(-7.50, -9.30, 14.98, 16.72)
-const PIECE_Y := 0.07
+const PIECE_Y := 0.077
 const TURN_REST_TIME := 0.083
 const CAMERA_SCROLL_STEP := 0.125
 const CAMERA_SCROLL_SPEED := 11.0
@@ -188,7 +188,6 @@ var music_failures := 0
 @onready var normal_window_override := lodge_window.material_override
 @onready var defeat_screen: DefeatScreen = $DefeatScreen
 var forest_intro: Node3D
-var _forest_prewarm_running := false
 
 func _ready() -> void:
 	rng.randomize()
@@ -344,46 +343,22 @@ func _prepare_web_opening() -> void:
 	run_map.hide()
 	zones.clear()
 
+	if forest_intro == null:
+		var intro_scene := load(FOREST_INTRO_SCENE_PATH) as PackedScene
+		forest_intro = intro_scene.instantiate() as Node3D
+		forest_intro.position = Vector3(300.0, 0.0, 0.0)
+		add_child(forest_intro)
+	forest_intro.warm_up()
+	await RenderingServer.frame_post_draw
+	forest_intro.stop()
+	camera.make_current()
+
 	opening_round_prepared = true
 	_show_menu("")
 	phase = "loading"
 	await RenderingServer.frame_post_draw
 	phase = "menu"
 	curtain.queue_free()
-	_prewarm_forest_intro.call_deferred()
-
-
-func _prewarm_forest_intro() -> void:
-	if intro_played or forest_intro != null or _forest_prewarm_running:
-		return
-	_forest_prewarm_running = true
-	await get_tree().process_frame
-	await get_tree().process_frame
-	if intro_played or forest_intro != null or not is_inside_tree():
-		_forest_prewarm_running = false
-		return
-	ResourceLoader.load_threaded_request(FOREST_INTRO_SCENE_PATH)
-	while is_inside_tree() and not intro_played and forest_intro == null:
-		var status := ResourceLoader.load_threaded_get_status(FOREST_INTRO_SCENE_PATH)
-		if status != ResourceLoader.THREAD_LOAD_IN_PROGRESS:
-			break
-		await get_tree().process_frame
-	if intro_played or forest_intro != null or not is_inside_tree():
-		_forest_prewarm_running = false
-		return
-	var scene: PackedScene
-	if ResourceLoader.load_threaded_get_status(FOREST_INTRO_SCENE_PATH) == ResourceLoader.THREAD_LOAD_LOADED:
-		scene = ResourceLoader.load_threaded_get(FOREST_INTRO_SCENE_PATH) as PackedScene
-	else:
-		scene = load(FOREST_INTRO_SCENE_PATH) as PackedScene
-	if scene != null and not intro_played and forest_intro == null:
-		var inst := scene.instantiate()
-		inst.set("build_on_ready", false)
-		inst.position = Vector3(300.0, 0.0, 0.0)
-		forest_intro = inst
-		add_child(forest_intro)
-		await forest_intro.build_async()
-	_forest_prewarm_running = false
 
 func _start_lamp_flicker() -> void:
 	var key_light: SpotLight3D = $KeyLight
@@ -718,16 +693,11 @@ func _start_run(debug_stage := 0) -> void:
 
 
 func _play_forest_intro(open_map := false) -> void:
-	while _forest_prewarm_running and forest_intro == null and is_inside_tree():
-		await get_tree().process_frame
 	if forest_intro == null:
 		var scene := load(FOREST_INTRO_SCENE_PATH) as PackedScene
 		forest_intro = scene.instantiate() as Node3D
-		forest_intro.set("build_on_ready", false)
 		forest_intro.position = Vector3(300.0, 0.0, 0.0)
 		add_child(forest_intro)
-	if not forest_intro.is_built():
-		await forest_intro.build_async()
 	forest_intro.play()
 	await forest_intro.finished
 	# The screen is black: put the camera on the tabletop, then wake up and rise above the table.
