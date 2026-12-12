@@ -23,6 +23,7 @@ const CheckerTrails := preload("res://assets/FX/checker_trails.gd")
 const CheckerBlast := preload("res://assets/FX/checker_blast.gd")
 const STICKY_SLIME_SHADER := preload("res://assets/FX/checker_sticky_slime.gdshader")
 const SNIPER_LASER_SHADER := preload("res://assets/FX/checker_sniper_laser.gdshader")
+const FOREST_INTRO_SCENE_PATH := "res://forest_intro.tscn"
 const MUSIC_TRACKS: Array[String] = [
 	"res://assets/music/khitryi_umysel.mp3",
 	"res://assets/music/balalaechnyi_manevr.mp3",
@@ -47,7 +48,7 @@ const REWARD_CASE_POSITION := Vector3(0.0, TABLE_TOP, -0.35)
 const REWARD_CASE_ROTATION := Vector3.ZERO
 const REWARD_CASE_SCALE := 1.0
 const REWARD_CASE_OPEN_ANGLE := -1.68
-const WEB_OPENING_SAMPLES := 24
+const WEB_OPENING_SAMPLES := 2
 const PUDDLE_CLEARANCE := 0.58
 const PURCHASED_RAIL_SLOTS := [1, 2]
 const FORMATION := [
@@ -186,7 +187,7 @@ var music_failures := 0
 @onready var lodge_window: MeshInstance3D = $Izba/WinterLodge/Izba/WinterWindow/SnowyPines
 @onready var normal_window_override := lodge_window.material_override
 @onready var defeat_screen: DefeatScreen = $DefeatScreen
-@onready var forest_intro: Node3D = $ForestIntro
+var forest_intro: Node3D
 
 func _ready() -> void:
 	rng.randomize()
@@ -248,12 +249,23 @@ func _ready() -> void:
 	get_window().focus_exited.connect(_end_player_drag)
 	_build_placement_marker()
 	if OS.has_feature("web"):
+		_update_web_render_scale()
+		get_viewport().size_changed.connect(_update_web_render_scale)
 		phase = "loading"
 		_prepare_web_opening.call_deferred()
 		if not ResourceLoader.exists(MUSIC_TRACKS[0]):
 			_prepare_next_music_track.call_deferred()
 	else:
 		_show_menu("")
+
+
+func _update_web_render_scale() -> void:
+	var vp := get_viewport()
+	var h := float(vp.size.y)
+	if h > 1080.0:
+		vp.scaling_3d_scale = clampf(1080.0 / h, 0.65, 1.0)
+	else:
+		vp.scaling_3d_scale = 1.0
 
 
 func _prepare_web_opening() -> void:
@@ -635,6 +647,11 @@ func _start_run(debug_stage := 0) -> void:
 
 
 func _play_forest_intro(open_map := false) -> void:
+	if forest_intro == null:
+		var scene := load(FOREST_INTRO_SCENE_PATH) as PackedScene
+		forest_intro = scene.instantiate() as Node3D
+		forest_intro.position = Vector3(300.0, 0.0, 0.0)
+		add_child(forest_intro)
 	forest_intro.play()
 	await forest_intro.finished
 	# The screen is black: put the camera on the tabletop, then wake up and rise above the table.
@@ -646,6 +663,8 @@ func _play_forest_intro(open_map := false) -> void:
 	camera.make_current()
 	_set_blink(1.0)
 	forest_intro.stop()
+	forest_intro.queue_free()
+	forest_intro = null
 	lilith.depart_hearth(1.06)
 	var wake := create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	wake.tween_method(_set_blink, 1.0, 0.62, 0.9)

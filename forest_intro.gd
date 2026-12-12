@@ -58,6 +58,12 @@ func _ready() -> void:
 	_bumps.seed = 5
 	_bumps.frequency = 0.06
 	(footsteps.stream as AudioStreamMP3).loop = true
+	if OS.has_feature("web"):
+		$Moon.directional_shadow_max_distance = 24.0
+		snow.amount = 2200
+		snow.preprocess = 2.0
+		blizzard_gusts.amount = 450
+		blizzard_gusts.preprocess = 1.2
 	_build_terrain()
 	_build_forest()
 	_build_props()
@@ -196,16 +202,26 @@ func _build_terrain() -> void:
 	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var columns := int((TERRAIN_X.y - TERRAIN_X.x) / TERRAIN_STEP)
 	var rows := int((TERRAIN_Z.y - TERRAIN_Z.x) / TERRAIN_STEP)
+	var stride := columns + 1
+	for row in rows + 1:
+		var z := TERRAIN_Z.x + row * TERRAIN_STEP
+		for column in stride:
+			var x := TERRAIN_X.x + column * TERRAIN_STEP
+			surface.set_normal(_terrain_normal(x, z))
+			surface.set_uv(Vector2(x, z) / 6.0)
+			surface.add_vertex(Vector3(x, terrain_height(x, z), z))
 	for row in rows:
 		for column in columns:
-			var x0 := TERRAIN_X.x + column * TERRAIN_STEP
-			var z0 := TERRAIN_Z.x + row * TERRAIN_STEP
-			var corners := [Vector2(x0, z0), Vector2(x0 + TERRAIN_STEP, z0), Vector2(x0, z0 + TERRAIN_STEP),
-				Vector2(x0 + TERRAIN_STEP, z0), Vector2(x0 + TERRAIN_STEP, z0 + TERRAIN_STEP), Vector2(x0, z0 + TERRAIN_STEP)]
-			for corner: Vector2 in corners:
-				surface.set_normal(_terrain_normal(corner.x, corner.y))
-				surface.set_uv(corner / 6.0)
-				surface.add_vertex(Vector3(corner.x, terrain_height(corner.x, corner.y), corner.y))
+			var i00 := row * stride + column
+			var i10 := i00 + 1
+			var i01 := i00 + stride
+			var i11 := i01 + 1
+			surface.add_index(i00)
+			surface.add_index(i10)
+			surface.add_index(i01)
+			surface.add_index(i10)
+			surface.add_index(i11)
+			surface.add_index(i01)
 	$Ground.mesh = surface.commit()
 
 
@@ -220,7 +236,7 @@ func _near_izba(point: Vector3, radius: float) -> bool:
 	return Vector2(point.x, point.z).distance_to(IZBA_POSITION) < radius
 
 
-func _add_multimesh(label: StringName, mesh: Mesh, transforms: Array[Transform3D], parent: Node = self) -> void:
+func _add_multimesh(label: StringName, mesh: Mesh, transforms: Array[Transform3D], parent: Node = self, cast_shadows := true) -> void:
 	if transforms.is_empty():
 		return
 	var group := MultiMesh.new()
@@ -232,6 +248,8 @@ func _add_multimesh(label: StringName, mesh: Mesh, transforms: Array[Transform3D
 	var instance := MultiMeshInstance3D.new()
 	instance.name = label
 	instance.multimesh = group
+	if not cast_shadows:
+		instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(instance)
 
 
@@ -253,7 +271,7 @@ func _extract_glb_meshes(path: String) -> Array[Dictionary]:
 
 func _scatter_glb_variants(group_name: String, paths: Array, count: int, seed_val: int,
 		min_x: float, max_x: float, izba_clearance: float,
-		scale_range: Vector2, y_sink: float, glades := false, tilt_max := 0.0) -> void:
+		scale_range: Vector2, y_sink: float, glades := false, tilt_max := 0.0, cast_shadows := true) -> void:
 	var variants: Array[Array] = []
 	var buckets: Array[Array] = []
 	for path: String in paths:
@@ -290,12 +308,13 @@ func _scatter_glb_variants(group_name: String, paths: Array, count: int, seed_va
 			var final_transforms: Array[Transform3D] = []
 			for tf: Transform3D in base_transforms:
 				final_transforms.append(tf * part_tf)
-			_add_multimesh(StringName("%s_%d_%d" % [group_name, i, j]), part.mesh, final_transforms)
+			_add_multimesh(StringName("%s_%d_%d" % [group_name, i, j]), part.mesh, final_transforms, self, cast_shadows)
 
 
 func _build_forest() -> void:
-	_scatter_glb_variants("Spruces", SPRUCE_PATHS, 950, 7, 4.1, 46.0, 9.2, Vector2(0.85, 1.45), 0.12, true, 0.04)
-	_scatter_glb_variants("DeadSpruces", [DEAD_SPRUCE_PATH], 55, 23, 4.4, 42.0, 9.5, Vector2(0.85, 1.35), 0.15, false, 0.08)
+	var web_build := OS.has_feature("web")
+	_scatter_glb_variants("Spruces", SPRUCE_PATHS, 950, 7, 4.1, 46.0, 9.2, Vector2(0.85, 1.45), 0.12, true, 0.04, not web_build)
+	_scatter_glb_variants("DeadSpruces", [DEAD_SPRUCE_PATH], 55, 23, 4.4, 42.0, 9.5, Vector2(0.85, 1.35), 0.15, false, 0.08, not web_build)
 
 
 func _build_props() -> void:
@@ -333,7 +352,7 @@ func _build_props() -> void:
 		var size := rng.randf_range(0.8, 2.2)
 		var basis := Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(size * 1.5, size * 0.36, size))
 		mounds.append(Transform3D(basis, point - Vector3(0, size * 0.04, 0)))
-	_add_multimesh(&"SnowMounds", mound, mounds)
+	_add_multimesh(&"SnowMounds", mound, mounds, self, not OS.has_feature("web"))
 
 	var stump := CylinderMesh.new()
 	stump.top_radius = 0.24
