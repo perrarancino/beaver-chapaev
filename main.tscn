@@ -1,5 +1,6 @@
 [gd_scene format=3 uid="uid://c0d484v0jp51y"]
 
+[ext_resource type="Script" path="res://soundtrack.gd" id="soundtrack"]
 [ext_resource type="Shader" uid="uid://bfq8aj2ca23j3" path="res://aim_arrow.gdshader" id="aim_arrow"]
 [ext_resource type="PackedScene" path="res://beaver_opponent.tscn" id="beaver_opponent"]
 [ext_resource type="AudioStream" uid="uid://jaw07lv70x3y" path="res://assets/FX/audio/checker_explosion.wav" id="checker_explosion_audio"]
@@ -47,6 +48,7 @@ physics_interpolation_mode = 2
 script = ExtResource("game")
 
 [node name="BackgroundMusic" type="AudioStreamPlayer" parent="." unique_id=823778816]
+script = ExtResource("soundtrack")
 
 [node name="CheckerSounds" type="Node" parent="." unique_id=1686456313]
 

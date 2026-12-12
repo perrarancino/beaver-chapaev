@@ -14,7 +14,7 @@ class SoundtrackExport extends EditorExportPlugin:
 			output_directory = ProjectSettings.globalize_path(absolute_path).get_base_dir()
 
 	func _export_file(path: String, _type: String, _features: PackedStringArray) -> void:
-		if output_directory.is_empty() or not path.begins_with("res://assets/music/") or path.get_extension() != "mp3":
+		if output_directory.is_empty() or not path.begins_with("res://assets/music/loops/") or path.get_extension() != "ogg":
 			return
 		var source := ProjectSettings.globalize_path(path)
 		var destination := output_directory.path_join(path.trim_prefix("res://"))

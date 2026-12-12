@@ -144,6 +144,15 @@ visible = false
 [node name="Firebox | rounded jamb brick_009" parent="WinterLodge" index="28"]
 visible = false
 
+[node name="Frame 1 rope bindings" parent="WinterLodge" index="30"]
+visible = false
+
+[node name="Frame 2 rope bindings" parent="WinterLodge" index="31"]
+visible = false
+
+[node name="Frame 3 rope bindings" parent="WinterLodge" index="32"]
+visible = false
+
 [node name="Knotted rug fringe" parent="WinterLodge" index="34"]
 visible = false
 
@@ -179,6 +188,15 @@ visible = false
 visible = false
 
 [node name="Split log, ember bed right" parent="WinterLodge" index="50"]
+visible = false
+
+[node name="Steam-bent frame 1" parent="WinterLodge" index="51"]
+visible = false
+
+[node name="Steam-bent frame 2" parent="WinterLodge" index="52"]
+visible = false
+
+[node name="Steam-bent frame 3" parent="WinterLodge" index="53"]
 visible = false
 
 [node name="Stove | continuous limewashed masonry" parent="WinterLodge" index="54"]

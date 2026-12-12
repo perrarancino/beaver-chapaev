@@ -24,12 +24,7 @@ const CheckerBlast := preload("res://assets/FX/checker_blast.gd")
 const STICKY_SLIME_SHADER := preload("res://assets/FX/checker_sticky_slime.gdshader")
 const SNIPER_LASER_SHADER := preload("res://assets/FX/checker_sniper_laser.gdshader")
 const FOREST_INTRO_SCENE_PATH := "res://forest_intro.tscn"
-const MUSIC_TRACKS: Array[String] = [
-	"res://assets/music/khitryi_umysel.mp3",
-	"res://assets/music/balalaechnyi_manevr.mp3",
-	"res://assets/music/nochnoi_tropar.mp3",
-	"res://assets/music/tainaya_zasada.mp3",
-]
+const Soundtrack := preload("res://soundtrack.gd")
 const TABLE_TOP := 0.003
 const BLINK_MATERIAL := preload("res://blink_eye_material.tres")
 const BOARD_TOP := TABLE_TOP
@@ -160,16 +155,7 @@ var nose_dragging := false
 var nose_grabbed := false
 var nose_drag_start := Vector2.ZERO
 var nose_drag_anchor := Vector3.ZERO
-var music_queue: Array[String] = []
-var last_music_path := ""
-var next_music: AudioStream
-var music_response_callback: JavaScriptObject
-var music_loaded_callback: JavaScriptObject
-var music_failed_callback: JavaScriptObject
-var music_loading := false
-var music_started := false
-var music_failures := 0
-@onready var background_music: AudioStreamPlayer = $BackgroundMusic
+@onready var background_music: Soundtrack = $BackgroundMusic
 @onready var checker_strike_sound: AudioStreamPlayer = $CheckerSounds/Strike
 @onready var checker_hit_sound: AudioStreamPlayer = $CheckerSounds/Hit
 @onready var checker_explosion_sound: AudioStreamPlayer = $CheckerSounds/Explosion
@@ -197,9 +183,6 @@ func _ready() -> void:
 	burning_window_material.shader = BURNING_WINDOW_SHADER
 	burning_window_material.set_shader_parameter("landscape", window_source.emission_texture)
 	_start_lamp_flicker()
-	background_music.volume_db = linear_to_db(0.2)
-	background_music.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
-	background_music.finished.connect(_play_next_music_track)
 	camera = $Camera3D
 	hearth_fov = camera.fov
 	action_camera.camera = camera
@@ -254,9 +237,8 @@ func _ready() -> void:
 		_update_web_render_scale()
 		get_viewport().size_changed.connect(_update_web_render_scale)
 		phase = "loading"
+		background_music.menu()
 		_prepare_web_opening.call_deferred()
-		if not ResourceLoader.exists(MUSIC_TRACKS[0]):
-			_prepare_next_music_track.call_deferred()
 	else:
 		_show_menu("")
 
@@ -566,84 +548,13 @@ func _position_score_popup(progress: float, popup: Label, origin: Vector3, drift
 	popup.position = center - popup.pivot_offset
 
 
-func _start_background_music() -> void:
-	music_started = true
-	_play_next_music_track()
-
-func _play_next_music_track() -> void:
-	if next_music == null:
-		_prepare_next_music_track()
-		return
-	background_music.stream = next_music
-	next_music = null
-	background_music.play()
-	if OS.has_feature("web"):
-		_prepare_next_music_track.call_deferred()
-
-
-func _prepare_next_music_track() -> void:
-	if next_music or music_loading or music_failures >= MUSIC_TRACKS.size():
-		return
-	if music_queue.is_empty():
-		music_queue.assign(MUSIC_TRACKS)
-		music_queue.shuffle()
-		# The first track drawn after a reshuffle must differ from the last one played.
-		if music_queue.back() == last_music_path:
-			music_queue.push_front(music_queue.pop_back())
-	last_music_path = music_queue.pop_back()
-	if ResourceLoader.exists(last_music_path):
-		_music_track_ready(load(last_music_path) as AudioStream)
-		return
-	if not OS.has_feature("web"):
-		_music_track_ready(null)
-		return
-	if music_response_callback == null:
-		music_response_callback = JavaScriptBridge.create_callback(_on_music_response)
-		music_loaded_callback = JavaScriptBridge.create_callback(_on_music_downloaded)
-		music_failed_callback = JavaScriptBridge.create_callback(_on_music_failed)
-	music_loading = true
-	var window := JavaScriptBridge.get_interface("window")
-	# Read the whole response in the browser without waiting for a game frame per network chunk.
-	var request: JavaScriptObject = window.fetch(last_music_path.trim_prefix("res://"))
-	request.then(music_response_callback, music_failed_callback)
-
-
-func _on_music_response(args: Array) -> void:
-	var response: JavaScriptObject = args[0]
-	if not response.ok:
-		_music_track_ready(null)
-		return
-	var body: JavaScriptObject = response.arrayBuffer()
-	body.then(music_loaded_callback, music_failed_callback)
-
-
-func _on_music_downloaded(args: Array) -> void:
-	var bytes := JavaScriptBridge.js_buffer_to_packed_byte_array(args[0])
-	_music_track_ready(AudioStreamMP3.load_from_buffer(bytes))
-
-
-func _on_music_failed(_args: Array) -> void:
-	_music_track_ready(null)
-
-
-func _music_track_ready(track: AudioStream) -> void:
-	music_loading = false
-	if track == null:
-		music_failures += 1
-		push_warning("Could not load soundtrack: " + last_music_path)
-		_prepare_next_music_track.call_deferred()
-		return
-	music_failures = 0
-	next_music = track
-	if music_started and not background_music.playing:
-		_play_next_music_track()
-
 func _clear_score_popups() -> void:
 	for popup in score_popups.get_children():
 		popup.hide()
 		popup.queue_free()
 
 func _show_menu(notice: String) -> void:
+	background_music.menu()
 	phase = "menu"
 	run_map.deactivate()
 	run_map.hide()
@@ -663,7 +574,8 @@ func _start_run(debug_stage := 0) -> void:
 		return
 	phase = "transition"
 	debug_run = debug_stage != 0
-	_start_background_music()
+	if not debug_run:
+		background_music.stage(1, RunMap.BOSS_STEP)
 	presentation.leave_menu()
 	var formation := PackedVector3Array()
 	for point: Vector2 in FORMATION:
@@ -2282,6 +2194,7 @@ func _finish_shot() -> void:
 
 
 func _begin_round_play() -> void:
+	background_music.stage(run.stage, RunMap.BOSS_STEP, run.is_elite())
 	if round_title_tween != null:
 		round_title_tween.kill()
 	round_title.text = "%s\nРаунд %d из %d" % [run.challenge(), run.round_number(), run.round_limit()]
@@ -2357,6 +2270,7 @@ func _resolve_round(result: Run.RoundResult) -> void:
 			_show_defeat()
 			return
 
+	background_music.result(true)
 	run_map.complete_node(run.current_node_id)
 	if run.is_miniboss or run.is_boss:
 		await _show_relic_banner()
@@ -2406,6 +2320,7 @@ func _show_relic_banner() -> void:
 
 func _show_map(drop_delay := 0.04) -> void:
 	phase = "map"
+	background_music.stage(run_map.current_step(), RunMap.BOSS_STEP)
 	_end_player_drag()
 	_clear_round()
 	rails.set_slots([])
@@ -2536,6 +2451,7 @@ func _reward_camera_transform() -> Transform3D:
 
 func _show_rewards() -> void:
 	phase = "reward"
+	background_music.menu()
 	match_hud.hide()
 	_clear_round()
 	_ensure_reward_case()
@@ -2765,6 +2681,7 @@ func _advance_with_blink(next_opponent: bool) -> void:
 
 func _show_defeat() -> void:
 	phase = "defeat"
+	background_music.result(false)
 	_end_player_drag()
 	if round_title_tween != null:
 		round_title_tween.kill()
