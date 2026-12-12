@@ -188,6 +188,7 @@ var music_failures := 0
 @onready var normal_window_override := lodge_window.material_override
 @onready var defeat_screen: DefeatScreen = $DefeatScreen
 var forest_intro: Node3D
+var _forest_prewarm_running := false
 
 func _ready() -> void:
 	rng.randomize()
@@ -303,9 +304,45 @@ func _prepare_web_opening() -> void:
 	_draw_aim(Vector3.FORWARD)
 	checker_trails.warm_up(selected)
 	selected = null
+	strike_effects.warm_up(Vector3(0.0, BOARD_TOP, 0.0))
+	var knockout_probe := MeshInstance3D.new()
+	var probe_mesh := SphereMesh.new()
+	probe_mesh.radius = 0.05
+	probe_mesh.height = 0.10
+	var probe_mat := ShaderMaterial.new()
+	probe_mat.shader = Checker.KNOCKOUT_DISSOLVE
+	probe_mat.set_shader_parameter("knockout_noise", Checker.KNOCKOUT_NOISE)
+	knockout_probe.mesh = probe_mesh
+	knockout_probe.material_override = probe_mat
+	knockout_probe.position = Vector3(0.0, BOARD_TOP + 0.12, 0.0)
+	knockout_probe.set_instance_shader_parameter("knockout_progress", 0.35)
+	knockout_probe.set_instance_shader_parameter("knockout_u", Vector4(1.0, 0.0, 0.0, 0.0))
+	knockout_probe.set_instance_shader_parameter("knockout_v", Vector4(0.0, 0.0, 1.0, 0.0))
+	board_pivot.add_child(knockout_probe)
+	_set_blink(0.01)
+	run_map.generate(rng)
+	run_map.show()
+	run_map.present_step(0.0)
+	for id: int in run_map.available_ids:
+		var node: Dictionary = run_map.nodes[id]
+		var pin := node.get("pin") as Node3D
+		var ring := node.get("ring") as MeshInstance3D
+		if pin:
+			pin.visible = true
+			pin.position.y = 0.0
+		if ring:
+			ring.visible = true
+	zones.add_field(BoardZones.Kind.SPEED, Vector3(0.0, BOARD_TOP, 0.0), 0.0)
+	zones.flash(Vector3(0.0, BOARD_TOP + 0.022, 0.0), BoardZones.Kind.TELEPORT)
 	await RenderingServer.frame_post_draw
 	aim_arrow.hide()
 	checker_trails.clear()
+	strike_effects.clear()
+	knockout_probe.queue_free()
+	_set_blink(0.0)
+	run_map.deactivate()
+	run_map.hide()
+	zones.clear()
 
 	opening_round_prepared = true
 	_show_menu("")
@@ -313,6 +350,40 @@ func _prepare_web_opening() -> void:
 	await RenderingServer.frame_post_draw
 	phase = "menu"
 	curtain.queue_free()
+	_prewarm_forest_intro.call_deferred()
+
+
+func _prewarm_forest_intro() -> void:
+	if intro_played or forest_intro != null or _forest_prewarm_running:
+		return
+	_forest_prewarm_running = true
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if intro_played or forest_intro != null or not is_inside_tree():
+		_forest_prewarm_running = false
+		return
+	ResourceLoader.load_threaded_request(FOREST_INTRO_SCENE_PATH)
+	while is_inside_tree() and not intro_played and forest_intro == null:
+		var status := ResourceLoader.load_threaded_get_status(FOREST_INTRO_SCENE_PATH)
+		if status != ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+			break
+		await get_tree().process_frame
+	if intro_played or forest_intro != null or not is_inside_tree():
+		_forest_prewarm_running = false
+		return
+	var scene: PackedScene
+	if ResourceLoader.load_threaded_get_status(FOREST_INTRO_SCENE_PATH) == ResourceLoader.THREAD_LOAD_LOADED:
+		scene = ResourceLoader.load_threaded_get(FOREST_INTRO_SCENE_PATH) as PackedScene
+	else:
+		scene = load(FOREST_INTRO_SCENE_PATH) as PackedScene
+	if scene != null and not intro_played and forest_intro == null:
+		var inst := scene.instantiate()
+		inst.set("build_on_ready", false)
+		inst.position = Vector3(300.0, 0.0, 0.0)
+		forest_intro = inst
+		add_child(forest_intro)
+		await forest_intro.build_async()
+	_forest_prewarm_running = false
 
 func _start_lamp_flicker() -> void:
 	var key_light: SpotLight3D = $KeyLight
@@ -647,11 +718,16 @@ func _start_run(debug_stage := 0) -> void:
 
 
 func _play_forest_intro(open_map := false) -> void:
+	while _forest_prewarm_running and forest_intro == null and is_inside_tree():
+		await get_tree().process_frame
 	if forest_intro == null:
 		var scene := load(FOREST_INTRO_SCENE_PATH) as PackedScene
 		forest_intro = scene.instantiate() as Node3D
+		forest_intro.set("build_on_ready", false)
 		forest_intro.position = Vector3(300.0, 0.0, 0.0)
 		add_child(forest_intro)
+	if not forest_intro.is_built():
+		await forest_intro.build_async()
 	forest_intro.play()
 	await forest_intro.finished
 	# The screen is black: put the camera on the tabletop, then wake up and rise above the table.

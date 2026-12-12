@@ -41,6 +41,9 @@ const IZBA_MODEL_PATH := "res://assets/forest/izba_exterior.glb"
 @onready var footsteps: AudioStreamPlayer = $Footsteps
 @onready var fall_sound: AudioStreamPlayer = $FallSound
 
+var build_on_ready := true
+var _built := false
+var _building := false
 var _time := 0.0
 var _step := 0.0
 var _playing := false
@@ -64,10 +67,50 @@ func _ready() -> void:
 		snow.preprocess = 2.0
 		blizzard_gusts.amount = 450
 		blizzard_gusts.preprocess = 1.2
+	if build_on_ready:
+		_build_terrain()
+		_build_forest()
+		_build_props()
+		_build_cabin()
+		_built = true
+
+
+func is_built() -> bool:
+	return _built
+
+
+func build_async() -> void:
+	if _built:
+		return
+	if _building:
+		while not _built and is_inside_tree():
+			await get_tree().process_frame
+		return
+	_building = true
 	_build_terrain()
-	_build_forest()
+	await get_tree().process_frame
+	if not is_inside_tree():
+		_building = false
+		return
+	var web_build := OS.has_feature("web")
+	_scatter_glb_variants("Spruces", SPRUCE_PATHS, 950, 7, 4.1, 46.0, 9.2, Vector2(0.85, 1.45), 0.12, true, 0.04, not web_build)
+	await get_tree().process_frame
+	if not is_inside_tree():
+		_building = false
+		return
+	_scatter_glb_variants("DeadSpruces", [DEAD_SPRUCE_PATH], 55, 23, 4.4, 42.0, 9.5, Vector2(0.85, 1.35), 0.15, false, 0.08, not web_build)
+	await get_tree().process_frame
+	if not is_inside_tree():
+		_building = false
+		return
 	_build_props()
+	await get_tree().process_frame
+	if not is_inside_tree():
+		_building = false
+		return
 	_build_cabin()
+	_built = true
+	_building = false
 
 
 func play() -> void:

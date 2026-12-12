@@ -48,12 +48,26 @@ func _ready() -> void:
 
 
 func clear() -> void:
-	for burst in active_bursts:
-		burst.hide()
-		burst.queue_free()
+	var running := active_bursts.duplicate()
 	active_bursts.clear()
+	for burst in running:
+		if not is_instance_valid(burst) or burst.is_queued_for_deletion():
+			continue
+		burst.emitting = false
+		burst.hide()
+		var available: Array = idle_bursts.get_or_add(burst.amount, [])
+		if available.size() < MAX_IDLE_BURSTS_PER_COUNT:
+			available.append(burst)
+		else:
+			burst.queue_free()
 	active = 0
 	multimesh.visible_instance_count = 0
+
+
+func warm_up(origin: Vector3) -> void:
+	impact(origin, Vector3.FORWARD, 0.8, Checker.Icon.NONE)
+	impact(origin + Vector3(0.2, 0.0, 0.0), Vector3.FORWARD, 0.8, Checker.Icon.LIGHTNING)
+	lightning_arc(origin, origin + Vector3(0.4, 0.0, 0.0))
 
 
 func tick(delta: float) -> void:
