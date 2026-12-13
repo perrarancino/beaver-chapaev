@@ -25,8 +25,8 @@ const RUBBER_BOUNCE := 0.88
 const RUBBER_FRICTION := 0.18
 const ARMORED_MASS := 2.8
 const ARMORED_FRICTION := 0.56
-const SNIPER_FRICTION := 0.20
-const SNIPER_DAMP := 0.05
+const SNIPER_FRICTION := 0.11
+const SNIPER_DAMP := 0.025
 const UNSTOPPABLE_MAX_HITS := 3
 const SURFACE_SHADER := preload("res://assets/FX/checker_surface.gdshader")
 const SURFACE_RIM_SHADER := preload("res://assets/FX/checker_surface_rim.gdshader")
@@ -52,6 +52,8 @@ static var _ice_spire_mesh: ArrayMesh
 static var _ice_mote_mesh: SphereMesh
 static var _ice_mote_ramp: Gradient
 static var _shield_pip_mat: StandardMaterial3D
+static var _cooldown_badge_tex: ImageTexture
+static var _cooldown_ring_mat: StandardMaterial3D
 
 enum Icon {
 	NONE, GHOST, SNIPER, EXPLOSIVE, ARMORED, SNOWFLAKE, FLOATING, LIGHTNING, STICKY, RUBBER,
@@ -215,6 +217,8 @@ var _ice_particles: CPUParticles3D
 var _ice_tween: Tween
 var _shield_pips: Node3D
 var _surface_rim_node: MeshInstance3D
+var _cooldown_indicator: Node3D
+var _cooldown_tween: Tween
 var rail_boost_used := false
 var zone_hits := 0
 var zone_speed_pending := false
@@ -279,6 +283,7 @@ func _ready() -> void:
 		unstoppable_shield = UNSTOPPABLE_MAX_HITS
 		sync_unstoppable_freeze()
 		_update_unstoppable_visual()
+	_update_cooldown_visual()
 	reset_physics_interpolation()
 
 
@@ -372,6 +377,8 @@ func roll_lucky_ability(rng: RandomNumberGenerator, _current_turn := 0) -> void:
 	_refresh_contact_properties()
 	sync_unstoppable_freeze()
 	_update_unstoppable_visual()
+	_update_blast_cooldown_visual()
+	_update_cooldown_visual()
 
 
 func ignores_puddles() -> bool:
@@ -727,6 +734,7 @@ func finish_fuse(current_turn := 0) -> void:
 		_fuse_sparks.burst()
 	_fuse_sparks = null
 	_update_blast_cooldown_visual()
+	_update_cooldown_visual()
 
 
 func is_intangible() -> bool:
@@ -758,7 +766,7 @@ func apply_freeze(current_turn: int) -> void:
 func tick_freeze_turn(turn_just_ended: int, current_turn: int) -> void:
 	if frozen_turns <= 0:
 		return
-	if side == turn_just_ended and frozen_applied_turn < current_turn:
+	if side == turn_just_ended and frozen_applied_turn < current_turn - 1:
 		frozen_turns = maxi(0, frozen_turns - 1)
 		_update_frozen_visual()
 
@@ -793,6 +801,7 @@ func end_airborne(cooldown_until_turn: int) -> void:
 		planar_body.collision_layer = 1
 		planar_body.collision_mask = 1
 	sync_unstoppable_freeze()
+	_update_cooldown_visual()
 
 
 func can_prime_blast() -> bool:
@@ -801,14 +810,19 @@ func can_prime_blast() -> bool:
 
 
 func tick_cooldowns(current_turn: int) -> void:
+	var changed := false
 	if float_cooldown > 0 and float_cooldown_until_turn >= 0 and current_turn >= float_cooldown_until_turn:
 		float_cooldown = 0
 		float_cooldown_until_turn = -1
+		changed = true
 	if blast_cooldown > 0 and blast_cooldown_until_turn >= 0 and current_turn >= blast_cooldown_until_turn:
 		blast_cooldown = 0
 		blast_cooldown_until_turn = -1
 		exploded = false
 		_update_blast_cooldown_visual()
+		changed = true
+	if changed:
+		_update_cooldown_visual()
 
 
 func begin_ghost_phase() -> void:
@@ -1114,6 +1128,148 @@ func _update_blast_cooldown_visual() -> void:
 		_surface_rim_node.visible = blast_cooldown <= 0
 
 
+func is_on_cooldown() -> bool:
+	return (ability == Icon.EXPLOSIVE and blast_cooldown > 0) or (ability == Icon.FLOATING and float_cooldown > 0)
+
+
+static func _sd_segment(p: Vector2, a: Vector2, b: Vector2) -> float:
+	var pa := p - a
+	var ba := b - a
+	var h := clampf(pa.dot(ba) / maxf(ba.length_squared(), 0.0001), 0.0, 1.0)
+	return (pa - ba * h).length()
+
+
+static func _sd_triangle(p: Vector2, p0: Vector2, p1: Vector2, p2: Vector2) -> float:
+	var e0 := p1 - p0
+	var e1 := p2 - p1
+	var e2 := p0 - p2
+	var v0 := p - p0
+	var v1 := p - p1
+	var v2 := p - p2
+	var pq0 := v0 - e0 * clampf(v0.dot(e0) / maxf(e0.length_squared(), 0.0001), 0.0, 1.0)
+	var pq1 := v1 - e1 * clampf(v1.dot(e1) / maxf(e1.length_squared(), 0.0001), 0.0, 1.0)
+	var pq2 := v2 - e2 * clampf(v2.dot(e2) / maxf(e2.length_squared(), 0.0001), 0.0, 1.0)
+	var s := signf(e0.x * e2.y - e0.y * e2.x)
+	var d := Vector2(
+		minf(minf(pq0.length_squared(), pq1.length_squared()), pq2.length_squared()),
+		minf(minf(s * (v0.x * e0.y - v0.y * e0.x), s * (v1.x * e1.y - v1.y * e1.x)), s * (v2.x * e2.y - v2.y * e2.x))
+	)
+	return -sqrt(d.x) * signf(d.y)
+
+
+static func _build_cooldown_badge_texture() -> ImageTexture:
+	const SIZE := 128
+	var img := Image.create(SIZE, SIZE, false, Image.FORMAT_RGBA8)
+	var center := Vector2(63.5, 63.5)
+	var bg_col := Color(0.10, 0.07, 0.055, 0.92)
+	var border_col := Color("c9924a")
+	var arc_col := Color("ffd073")
+	var glyph_col := Color("ffead0")
+	var arrow_p0 := center + Vector2(-33.0, -12.5)
+	var arrow_p1 := center + Vector2(-42.5, 1.0)
+	var arrow_p2 := center + Vector2(-23.5, 1.0)
+	var top_a := center + Vector2(-8.5, -13.0)
+	var top_b := center + Vector2(8.5, -13.0)
+	var bot_a := center + Vector2(-8.5, 13.0)
+	var bot_b := center + Vector2(8.5, 13.0)
+	var waist := center
+	for y in SIZE:
+		for x in SIZE:
+			var p := Vector2(float(x), float(y))
+			var rel := p - center
+			var r := rel.length()
+			var bg_alpha := 1.0 - smoothstep(52.5, 54.5, r)
+			if bg_alpha <= 0.001:
+				img.set_pixel(x, y, Color(0, 0, 0, 0))
+				continue
+			var col := Color(bg_col.r, bg_col.g, bg_col.b, bg_col.a * bg_alpha)
+			var border_mask := smoothstep(46.5, 48.0, r) * (1.0 - smoothstep(52.0, 53.8, r))
+			col = col.lerp(Color(border_col.r, border_col.g, border_col.b, bg_alpha), border_mask)
+
+			# 270-degree recharge arc sweeping clockwise from 12 o'clock to 9 o'clock.
+			var ang := fposmod(atan2(rel.y, rel.x) + PI * 0.5, TAU)
+			var radial_arc := absf(r - 33.0) - 4.0
+			var arc_dist := radial_arc
+			if ang > 1.5 * PI:
+				var d_start := (p - (center + Vector2(0.0, -33.0))).length() - 4.0
+				var d_end := (p - (center + Vector2(-33.0, 0.0))).length() - 4.0
+				arc_dist = minf(d_start, d_end)
+			var arrow_dist := _sd_triangle(p, arrow_p0, arrow_p1, arrow_p2)
+			var arc_alpha := 1.0 - smoothstep(-0.7, 1.1, minf(arc_dist, arrow_dist))
+			col = col.lerp(Color(arc_col.r, arc_col.g, arc_col.b, 1.0), arc_alpha)
+
+			# Center hourglass silhouette.
+			var d_top_tri := _sd_triangle(p, top_a + Vector2(1.0, 1.5), top_b + Vector2(-1.0, 1.5), waist)
+			var d_bot_tri := _sd_triangle(p, bot_a + Vector2(1.0, -1.5), waist, bot_b + Vector2(-1.0, -1.5))
+			var d_top_cap := _sd_segment(p, top_a, top_b) - 1.7
+			var d_bot_cap := _sd_segment(p, bot_a, bot_b) - 1.7
+			var glyph_dist := minf(minf(d_top_tri, d_bot_tri), minf(d_top_cap, d_bot_cap))
+			var glyph_alpha := 1.0 - smoothstep(-0.7, 1.0, glyph_dist)
+			col = col.lerp(Color(glyph_col.r, glyph_col.g, glyph_col.b, 1.0), glyph_alpha)
+			img.set_pixel(x, y, col)
+	return ImageTexture.create_from_image(img)
+
+
+func _update_cooldown_visual() -> void:
+	var active := status_fx != null and process_mode != Node.PROCESS_MODE_DISABLED and not falling and is_on_cooldown()
+	if not active:
+		if _cooldown_tween and _cooldown_tween.is_running():
+			_cooldown_tween.kill()
+		if is_instance_valid(_cooldown_indicator):
+			_cooldown_indicator.hide()
+		return
+	if not is_instance_valid(_cooldown_indicator):
+		if _cooldown_badge_tex == null:
+			_cooldown_badge_tex = _build_cooldown_badge_texture()
+		if _cooldown_ring_mat == null:
+			_cooldown_ring_mat = StandardMaterial3D.new()
+			_cooldown_ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			_cooldown_ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			_cooldown_ring_mat.albedo_color = Color(0.95, 0.72, 0.34, 0.72)
+			_cooldown_ring_mat.no_depth_test = true
+			_cooldown_ring_mat.render_priority = 20
+		_cooldown_indicator = Node3D.new()
+		_cooldown_indicator.name = &"CooldownIndicator"
+		status_fx.add_child(_cooldown_indicator)
+
+		var ring_mesh := TorusMesh.new()
+		ring_mesh.inner_radius = RADIUS * 1.03
+		ring_mesh.outer_radius = RADIUS * 1.13
+		ring_mesh.rings = 32
+		ring_mesh.ring_segments = 8
+		var ring := MeshInstance3D.new()
+		ring.name = &"CooldownRing"
+		ring.mesh = ring_mesh
+		ring.material_override = _cooldown_ring_mat
+		ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		ring.position = Vector3(0.0, -HALF_HEIGHT + 0.015, 0.0)
+		ring.scale = Vector3(1.0, 0.25, 1.0)
+		_cooldown_indicator.add_child(ring)
+
+		var badge := Sprite3D.new()
+		badge.name = &"CooldownBadge"
+		badge.texture = _cooldown_badge_tex
+		badge.pixel_size = 0.0020
+		badge.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		badge.no_depth_test = true
+		badge.render_priority = 22
+		badge.shaded = false
+		badge.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		badge.position = Vector3(0.0, HALF_HEIGHT + 0.145, 0.0)
+		_cooldown_indicator.add_child(badge)
+
+	_cooldown_indicator.show()
+	var badge_node := _cooldown_indicator.get_node_or_null("CooldownBadge") as Sprite3D
+	if badge_node and (_cooldown_tween == null or not _cooldown_tween.is_running()):
+		badge_node.position.y = HALF_HEIGHT + 0.145
+		badge_node.scale = Vector3.ONE
+		_cooldown_tween = create_tween().set_loops()
+		_cooldown_tween.tween_property(badge_node, "position:y", HALF_HEIGHT + 0.165, 0.65).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		_cooldown_tween.parallel().tween_property(badge_node, "scale", Vector3.ONE * 1.06, 0.65).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		_cooldown_tween.tween_property(badge_node, "position:y", HALF_HEIGHT + 0.145, 0.65).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		_cooldown_tween.parallel().tween_property(badge_node, "scale", Vector3.ONE, 0.65).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+
+
 func is_in_motion() -> bool:
 	return not planar_body.sleeping and (linear_velocity.length_squared() > REST_SPEED_SQUARED
 		or absf(planar_body.angular_velocity) > 0.6)
@@ -1139,6 +1295,7 @@ func leave_board(outward: Vector3) -> void:
 	unstoppable_attacking = false
 	_prepare_knockout()
 	show_turn_aura(false)
+	_update_cooldown_visual()
 	if wind_effect:
 		wind_effect.hide()
 	if status_fx:

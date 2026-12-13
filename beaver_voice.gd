@@ -5,104 +5,127 @@ signal subtitle_changed(text: String)
 # Each clip stores its normalized loudness as digits sampled at 40 Hz.
 const ENVELOPE_FPS := 40.0
 const VOICE_ROOT := "res://assets/beaver/voice/"
+const CheckerSettings := preload("res://checker_settings.gd")
 const INTRO_LINE := "Дружок, пизда тебе щас будет, если не выиграешь всех бобров!"
-# Neko-Arc conversion model by Ozzy-Helix:
-# https://huggingface.co/Ozzy-Helix/Neko_Arc_Neko_Aruku.RVCv2
 # Geralt conversion model by Meronix:
 # https://huggingface.co/Meronix/RVC/blob/694d5de5bccfd3bdd0ded4ddbc0cf89238b3e97d/Geralt.zip
 # Chef voice synthesized with Piper Denis (CC0 dataset), with pitch and timing adjusted.
 # https://huggingface.co/rhasspy/piper-voices/tree/main/ru/ru_RU/denis/medium
 const VOICES := [
 	{
-		&"intro": [
-			[
-				INTRO_LINE,
-				preload("res://assets/beaver/voice/neco/intro_1.ogg"),
-				"00000345879974559998510010000000000000079764389961245589834448995344336864674000000037984311889999667877753557985223233377544359953365875310000000000000",
-			],
-		],
+		&"intro": [],
 		&"nose": [
 			[
-				"Мя! Отпусти нос!",
-				preload("res://assets/beaver/voice/neco/nose_1.ogg"),
-				"069999998652100000000000004830001896430013788998877752211110000000",
+				"Ай-яй! Ну что ты за нос хватаешься? Больно же!",
+				preload("res://assets/beaver/voice/red/nose_1.ogg"),
+				"16988555565643210000000000000000122110003551108996259998999996431059861004669664111211110100000000000000000011126899765433554311110000",
 			],
 			[
-				"Ай! Нос не дёргай!",
-				preload("res://assets/beaver/voice/neco/nose_2.ogg"),
-				"0478998865310000000000000059898743311899865458999665214655420000000",
+				"Эй, пусти меня! У меня нос очень нежный!",
+				preload("res://assets/beaver/voice/red/nose_2.ogg"),
+				"24677667776100005962121001289944499886543321000000025765777797999987222121146751353499777879997662110001000",
+			],
+			[
+				"Ой, ха-ха! Хорош нос крутить, я ж тебе не радио!",
+				preload("res://assets/beaver/voice/red/nose_3.ogg"),
+				"399888644300000000001898111399521000000000000000000000000000299875999923415999962111234671012543101556231002887899999697676553256432200",
 			],
 		],
 		&"aim": [
 			[
-				"Мяу! Щас будет пиздец!",
-				preload("res://assets/beaver/voice/neco/aim_1.ogg"),
-				"0001999999999885431000000000123559974443388667500007965433358765200111000000000",
+				"Так-так-так… Пузико втянул, прицелился… Погнали!",
+				preload("res://assets/beaver/voice/red/aim_1.ogg"),
+				"1553010006971110000487776655566776777766530000000000000000000000000057899984268210166211012348886667998889898776641000000000025456300012221367999976767765551122221578773000000000000000000099963566999999999864210000",
 			],
 			[
-				"Лапку сюда… Жопку туда!",
-				preload("res://assets/beaver/voice/neco/aim_2.ogg"),
-				"00058899998000002973433366653775442000000000000465559970000286112543288653100000000",
+				"Щас как бахну! Только без обид, ладно?",
+				preload("res://assets/beaver/voice/red/aim_2.ogg"),
+				"01115879961100025532542111111101889988754100034434222111000000000000000069799711676542000000117976597755433220000000001569999569542100",
 			],
 			[
-				"Ой. Щас будет пыщ!",
-				preload("res://assets/beaver/voice/neco/aim_3.ogg"),
-				"0000169998865531000000000001345499744458955862000078732222200000000",
+				"Ой-ой, посмотри, как удобно стоит! Полетела, родная!",
+				preload("res://assets/beaver/voice/red/aim_3.ogg"),
+				"022233445434564443232445432222100000000000024431100335674100224993102863007998632999995589996110007999998764641000000000000000000000000001676678666798886110000011266867668983555312334332222211100",
+			],
+			[
+				"Дай-ка лапкой приложусь… Эх, красота будет!",
+				preload("res://assets/beaver/voice/red/aim_4.ogg"),
+				"2321356655100013444443333333333333443333334455567776420001441002256566656652111113666889994111111111222111000000000000000000000000000123455678831110001244411211441000000499999999211499999988976998520000000",
 			],
 		],
 		&"own_lost": [
 			[
-				"Блядь! Это моя любимая!",
-				preload("res://assets/beaver/voice/neco/own_lost_1.ogg"),
-				"000035487899987640122210000000000499300887889988999977787554677887766555444210000000",
+				"Ой, вот незадача! Укатилась, родимая. Ну ничего, ещё есть.",
+				preload("res://assets/beaver/voice/red/own_lost_1.ogg"),
+				"247997663100000000000000000004899218999339996216897563121112210000000000000000000487117992100111146545445541111313432101135444433333333221000000000000000000398998962100223113221111114953455547987444211100110000",
 			],
 			[
-				"Мя?! Она ж на месте сидела!",
-				preload("res://assets/beaver/voice/neco/own_lost_2.ogg"),
-				"000048888775200000000000499789986331489889996330035222245534887655543100000000",
+				"Ха! Красиво ты её снёс, красавчик! Аж обидно чутка.",
+				preload("res://assets/beaver/voice/red/own_lost_2.ogg"),
+				"00004667578554555676543443221100001359999332112599755796100978999999841211373442111100000000124996100111113775431000111000000000000000000148522269873220299853124421011121000000221111",
 			],
 			[
-				"Верни, сука! У неё семья!",
-				preload("res://assets/beaver/voice/neco/own_lost_3.ogg"),
-				"0000247996768999886420012222887300236431000000000089999888996433445998888887775200000000",
+				"Эх, ну ёлки-палки, хорошая была шашечка.",
+				preload("res://assets/beaver/voice/red/own_lost_3.ogg"),
+				"23420003464411099999941029711000037655431000132100114544574222221679321599999961122211146433311102210110001111000",
 			],
 		],
 		&"rival_lost": [
 			[
-				"Опа! Ещё одна под столом!",
-				preload("res://assets/beaver/voice/neco/rival_lost_1.ogg"),
-				"0000799999200045432100000000146763333389999624798840095012101897578876565420000000",
+				"Опа-на! Вот это плюха! Лови под столом, дружище! Ха-ха!",
+				preload("res://assets/beaver/voice/red/rival_lost_1.ogg"),
+				"373000000000389887777533344444444444333321101235552000006795000794100006999978644444211045555220000000000000000024566886799510056511100048985457999985552484886311247852112114421100000000299931106997110000",
 			],
 			[
-				"Мя-ха-ха! Минус шашка!",
-				preload("res://assets/beaver/voice/neco/rival_lost_2.ogg"),
-				"0000578999940000017987510111116643100000004899899998433333459763333101154200000000",
+				"Бам! Минус одна! Ха-ха!",
+				preload("res://assets/beaver/voice/red/rival_lost_2.ogg"),
+				"1229998862210000000000000000000000134489989989322155441244575321100000000000000003577621001366321100",
 			],
 			[
-				"Ебать! Улетела за пивом!",
-				preload("res://assets/beaver/voice/neco/rival_lost_3.ogg"),
-				"00026997657987752001110000000003797775002469999964389500037874465666421000000",
+				"Ого! Да я сегодня в ударе!",
+				preload("res://assets/beaver/voice/red/rival_lost_3.ogg"),
+				"01479999732389999865543110000000000476756863111554455688778996478984457656542100",
+			],
+			[
+				"Была шашка — и вот её уже нет. Хм!",
+				preload("res://assets/beaver/voice/red/rival_lost_4.ogg"),
+				"11222222223455989851124765799974732100158999999951000133344223553431033335654566789843445433446744210000000000199831100",
 			],
 		],
 		&"win": [
 			[
-				"Мя! Я, блядь, чемпион!",
-				preload("res://assets/beaver/voice/neco/win_1.ogg"),
-				"00026888875200000000004699988889754377999996013211002444999820178887777776654210000000",
+				"Вот это заруба! Но сильнее сегодня оказался я!",
+				preload("res://assets/beaver/voice/red/win_1.ogg"),
+				"223864100000599999159999647978983477666642254321000000000000000255641111299877656554444453111143334544785872136986557766621113556865696544344320",
+			],
+			[
+				"Ура, я победил! Не расстраивайся, в следующий раз повезёт сильнее!",
+				preload("res://assets/beaver/voice/red/win_2.ogg"),
+				"35644554443336999999896677788995556992000266522999314999999997774110000000000000000000000003578877479861111000011568655322222233100100000000000000025345752104511112444232222221000000034322233232244220111232221222243221110",
 			],
 		],
 		&"lose": [
 			[
-				"Нет! Мои деревянные дети!",
-				preload("res://assets/beaver/voice/neco/lose_1.ogg"),
-				"00017888888641000000000000000189999889985458768975799998888888875335898730132133210000000",
+				"Вот такие дела… Проиграл я, получается.",
+				preload("res://assets/beaver/voice/red/lose_1.ogg"),
+				"46100000399610011899667971129999889669877677777776556666531000000000000124556798359799987888899658766642110000023434454112111023322221111000111000111110",
+			],
+			[
+				"Эх, продул… Ну ты даёшь, хорошо играешь!",
+				preload("res://assets/beaver/voice/red/lose_2.ogg"),
+				"00232111000000000000000000000449999754210199664542111000000000000000000000014465410002121017667799531259999987643211110000000000079899533233356778866663124469955311113110",
 			],
 		],
 		&"draw": [
 			[
-				"Бля. Кто теперь стол убирает?",
-				preload("res://assets/beaver/voice/neco/draw_1.ogg"),
-				"000278897897664100000000000000899134630799764220019987897436996988666543000000000000",
+				"Ха, ничья! Ещё партейку?",
+				preload("res://assets/beaver/voice/red/draw_1.ogg"),
+				"0014467541000002349721122149989966421000000000000000000000012122216763000998410019965310002210",
+			],
+			[
+				"Дружеская ничья… Видимо.",
+				preload("res://assets/beaver/voice/red/draw_2.ogg"),
+				"11437983125311110124233210000123312331479998631000000000000000000000000000000000000000000000000000000003799998415543345754211000",
 			],
 		],
 	},
@@ -304,9 +327,16 @@ var _current_line: Array = []
 var _interrupted_intro: Array = []
 var _intro_resume_at := 0.0
 var _next_nose_line := 0
+var _base_volume_db := 0.0
+var _fade_gain := 1.0
+var _fade_tween: Tween
 
 
 func _ready() -> void:
+	CheckerSettings.ensure_audio_buses()
+	bus = &"Voice"
+	playback_type = AudioServer.PLAYBACK_TYPE_STREAM
+	_base_volume_db = volume_db
 	finished.connect(_on_finished)
 
 
@@ -320,8 +350,24 @@ func speak_if_idle(cue: StringName) -> void:
 		_play_line(cue)
 
 
+func fade_out(duration := 0.30) -> void:
+	_reactions.clear()
+	_interrupted_intro = []
+	if is_instance_valid(_fade_tween):
+		_fade_tween.kill()
+	_fade_tween = null
+	if not playing or duration <= 0.0:
+		skip_line()
+		return
+	_fade_tween = create_tween().set_ignore_time_scale(true).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	_fade_tween.tween_method(_set_fade_gain, _fade_gain, 0.0, duration)
+	_fade_tween.tween_callback(_finish_fade_out)
+
+
 func skip_line() -> void:
 	_interrupted_intro = []
+	_reactions.clear()
+	_reset_fade()
 	if playing:
 		stop()
 		_on_finished()
@@ -329,9 +375,11 @@ func skip_line() -> void:
 
 func react_to_knockout(own_piece: bool) -> void:
 	var cue := &"own_lost" if own_piece else &"rival_lost"
-	if not playing:
+	if not playing or _fade_tween != null:
 		_play_line(cue)
-	elif cue not in _reactions:
+	elif _current_cue == &"aim" and get_playback_position() >= 0.35:
+		_play_line(cue)
+	elif cue not in _reactions and _reactions.size() < 1:
 		_reactions.append(cue)
 
 
@@ -347,7 +395,9 @@ func react_to_nose_pull() -> void:
 
 
 func _play_line(cue: StringName) -> void:
-	var variants: Array = VOICES[_opponent][cue]
+	var variants: Array = VOICES[_opponent].get(cue, [])
+	if variants.is_empty():
+		return
 	var offsets: Dictionary = _line_offsets.get_or_add(_opponent, {})
 	var index: int = offsets.get(cue, 0)
 	offsets[cue] = (index + 1) % variants.size()
@@ -355,27 +405,54 @@ func _play_line(cue: StringName) -> void:
 
 
 func _play_clip(cue: StringName, line: Array, from_position := 0.0) -> void:
+	_reset_fade()
 	_current_cue = cue
 	_current_line = line
 	var clip: AudioStream = line[1]
 	# The processed recordings keep the source timing and also work with Web sample playback.
 	if _enraged:
 		var relative_path := clip.resource_path.trim_prefix(VOICE_ROOT)
-		clip = load(VOICE_ROOT + "arg/" + relative_path) as AudioStream
+		var enraged_clip := load(VOICE_ROOT + "arg/" + relative_path) as AudioStream
+		if enraged_clip != null:
+			clip = enraged_clip
 	stream = clip
 	play(from_position)
 	subtitle_changed.emit(line[0])
 
 
+func _set_fade_gain(gain: float) -> void:
+	_fade_gain = clampf(gain, 0.0, 1.0)
+	volume_db = _base_volume_db + linear_to_db(maxf(_fade_gain, 0.0005))
+
+
+func _reset_fade() -> void:
+	if is_instance_valid(_fade_tween):
+		_fade_tween.kill()
+	_fade_tween = null
+	_fade_gain = 1.0
+	volume_db = _base_volume_db
+
+
+func _finish_fade_out() -> void:
+	_fade_tween = null
+	if playing:
+		stop()
+	_fade_gain = 1.0
+	volume_db = _base_volume_db
+	_current_cue = &""
+	subtitle_changed.emit("")
+
+
 func mouth_opening() -> float:
-	if not playing:
+	if not playing or _current_line.is_empty():
 		return 0.0
 	var envelope: String = _current_line[2]
-	var frame := maxf(0.0, get_playback_position() * ENVELOPE_FPS)
+	var playback_time := get_playback_position() + AudioServer.get_time_since_last_mix() - AudioServer.get_output_latency()
+	var frame := maxf(0.0, playback_time * ENVELOPE_FPS)
 	var first := mini(int(frame), envelope.length() - 1)
 	var next := mini(first + 1, envelope.length() - 1)
-	return lerpf(envelope.unicode_at(first) - 48, envelope.unicode_at(next) - 48,
-		fposmod(frame, 1.0)) / 9.0
+	return (lerpf(envelope.unicode_at(first) - 48, envelope.unicode_at(next) - 48,
+		fposmod(frame, 1.0)) / 9.0) * _fade_gain
 
 
 func _on_finished() -> void:

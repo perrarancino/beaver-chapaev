@@ -32,6 +32,8 @@ class Slide:
 	var friction: float
 	var visited: int
 	var rail_boost := true
+	var rail_bounces := 0
+	var ghost_rivals: Array[Checker] = []
 	var exited := false
 	var teleported := false
 
@@ -76,6 +78,9 @@ func choose(beaver: Beaver, board: Node3D, rails: Rails, zones: Zones, pieces: A
 			var aim_width := minf(0.90, (piece.radius + rival.radius) / distance)
 			for aim: float in aims:
 				headings.append((offset / distance).rotated(Vector3.UP, aim * aim_width))
+			if piece.ability == Checker.Icon.SNIPER and rival == sniper_target:
+				for fine_aim: float in [-0.25, 0.0, 0.25]:
+					headings.append((offset / distance).rotated(Vector3.UP, fine_aim * aim_width))
 		# The additional headings cover banks and moves back in from the rim.
 		var inward := -origin.normalized() if origin.length_squared() > 0.0001 else Vector3.BACK
 		headings.append(inward)
@@ -99,7 +104,7 @@ func choose(beaver: Beaver, board: Node3D, rails: Rails, zones: Zones, pieces: A
 			for fraction: float in powers:
 				var strength := max_strength * fraction
 				var speed := strength * impulse * piece.shot_multiplier() / piece.mass
-				var result := _slide(piece, origin, direction * speed, rails, zones, obstacles)
+				var result := _slide(piece, origin, direction * speed, rails, zones, obstacles, null, null, piece.ability == Checker.Icon.GHOST)
 				var score := _score_shot(piece, result, rails, zones, obstacles, completed_turns, not training, sniper_target)
 				score -= 0.048 * setup.cost + strength_cost * strength
 				if score > best.score:
@@ -142,7 +147,7 @@ func _apply_inaccuracy(shot: Shot, beaver: Beaver, skill: float, rng: RandomNumb
 
 
 func _slide(piece: Checker, origin: Vector3, initial_velocity: Vector3, rails: Rails, zones: Zones,
-		obstacles: Dictionary[Checker, Vector3], ignore: Checker = null, continuation: Slide = null) -> Slide:
+		obstacles: Dictionary[Checker, Vector3], ignore: Checker = null, continuation: Slide = null, phasing := false) -> Slide:
 	var result := continuation
 	if result == null:
 		result = Slide.new()
@@ -165,13 +170,14 @@ func _slide(piece: Checker, origin: Vector3, initial_velocity: Vector3, rails: R
 		var edge := _edge_distance(origin, direction)
 		var distance := minf(travel, edge)
 		var target: Checker
-		for other in obstacles:
-			if other == piece or other == ignore:
-				continue
-			var intersection := Checker.sweep_disc(obstacles[other] - origin, direction, result.radius + other.radius)
-			if intersection < distance:
-				distance = intersection
-				target = other
+		if not phasing:
+			for other in obstacles:
+				if other == piece or other == ignore:
+					continue
+				var intersection := Checker.sweep_disc(obstacles[other] - origin, direction, result.radius + other.radius)
+				if intersection < distance:
+					distance = intersection
+					target = other
 		var rail := rails.trace(origin, direction, distance, result.radius)
 		if rail != null:
 			distance = rail.distance
@@ -182,8 +188,20 @@ func _slide(piece: Checker, origin: Vector3, initial_velocity: Vector3, rails: R
 		if zone:
 			var fraction := zone.entry_fraction(Vector2(origin.x, origin.z), Vector2(end.x, end.z))
 			distance *= fraction
+		var seg_start := origin
 		origin += direction * distance
 		result.position = origin
+		if phasing:
+			var p0 := Vector2(seg_start.x, seg_start.z)
+			var p1 := Vector2(origin.x, origin.z)
+			for other in obstacles:
+				if other == piece or other.side == piece.side or other in result.ghost_rivals:
+					continue
+				var center := Vector2(obstacles[other].x, obstacles[other].z)
+				var clearance := result.radius + other.radius
+				var nearest := Geometry2D.get_closest_point_to_segment(center, p0, p1)
+				if center.distance_squared_to(nearest) <= clearance * clearance:
+					result.ghost_rivals.append(other)
 		if zone == null and target == null and rail == null:
 			result.exited = edge <= travel
 			break
@@ -216,15 +234,35 @@ func _slide(piece: Checker, origin: Vector3, initial_velocity: Vector3, rails: R
 			var boost := result.rail_boost or piece.ability == Checker.Icon.RUBBER
 			result.velocity = Rails.reflected_velocity(result.velocity, rail.normal, boost)
 			result.rail_boost = false
+			result.rail_bounces += 1
 			origin -= rail.normal * 0.006
 	return result
 
 
 func _score_shot(piece: Checker, shot: Slide, rails: Rails, zones: Zones, obstacles: Dictionary[Checker, Vector3],
 		completed_turns: int, predict_follow_up: bool, sniper_target: Checker = null) -> float:
+	if piece.ability == Checker.Icon.GHOST:
+		var ghost_bonus := 0.0
+		for idx in shot.ghost_rivals.size():
+			ghost_bonus += 1.30 + 0.25 * float(idx)
+		if not shot.exited:
+			var push_reach := piece.radius + 0.24 * piece.zone_power
+			for other in obstacles:
+				if other.side != piece.side:
+					if shot.position.distance_to(obstacles[other]) < push_reach + other.radius:
+						ghost_bonus += 0.35
+		if piece.icon == Checker.Icon.LUCKY:
+			ghost_bonus *= 1.25
+		return ghost_bonus + _position_score(piece, shot, completed_turns)
+
 	var target := shot.target
 	if target == null:
-		return _position_score(piece, shot, completed_turns)
+		var idle_score := _position_score(piece, shot, completed_turns)
+		if piece.ability == Checker.Icon.FLOATING and piece.float_cooldown > 0 and not shot.exited:
+			var landing := shot.position.length()
+			if landing > 1.50:
+				idle_score -= 0.75 * smoothstep(1.50, Rails.TABLE_RADIUS, landing)
+		return idle_score
 	var center := obstacles[target]
 	var normal := shot.position.direction_to(center)
 	var impact := maxf(shot.velocity.dot(normal), 0.0)
@@ -234,7 +272,7 @@ func _score_shot(piece: Checker, shot: Slide, rails: Rails, zones: Zones, obstac
 		return contact_score + _position_score(piece, shot, completed_turns)
 	var launched := shot.velocity
 	var transferred := Vector3.ZERO
-	if piece.ability == Checker.Icon.GHOST or piece.is_intangible():
+	if piece.is_intangible():
 		transferred = shot.velocity * ((piece.zone_power - 1.0) * 0.85)
 		contact_score *= 0.55
 	elif target.is_immovable():
@@ -255,13 +293,70 @@ func _score_shot(piece: Checker, shot: Slide, rails: Rails, zones: Zones, obstac
 
 	var striker_end := _slide(piece, shot.position, launched, rails, zones, obstacles, target, shot)
 	var target_end := _slide(target, center, transferred, rails, zones, obstacles, piece)
+	var ability_bonus := 0.0
+
 	if rival and piece.ability == Checker.Icon.SNOWFLAKE and not target.is_frozen():
-		contact_score += 0.65
-	if rival and piece.ability == Checker.Icon.SNIPER and is_instance_valid(sniper_target):
-		if target == sniper_target and target_end.exited:
-			contact_score += 4.0
-		elif target != sniper_target and target_end.exited:
-			contact_score -= 1.2
+		ability_bonus += 0.95 + (0.65 if target.icon != Checker.Icon.NONE else 0.0)
+	elif rival and piece.ability == Checker.Icon.SNIPER and is_instance_valid(sniper_target):
+		if target == sniper_target:
+			ability_bonus += 4.0 if target_end.exited else 1.4
+		elif target_end.exited:
+			ability_bonus -= 1.5
+	elif piece.ability == Checker.Icon.EXPLOSIVE and piece.can_prime_blast():
+		var blast_range := Checker.BLAST_RANGE * piece.zone_power
+		var blast_sq := blast_range * blast_range
+		var rivals_in_blast := 0
+		var allies_in_blast := 0
+		var rim_rivals := 0
+		for other in obstacles:
+			if other == piece:
+				continue
+			if other == target and target_end.exited:
+				continue
+			var pos := target_end.position if other == target else obstacles[other]
+			if striker_end.position.distance_squared_to(pos) <= blast_sq:
+				if other.side != piece.side:
+					rivals_in_blast += 1
+					if pos.length() > 1.35:
+						rim_rivals += 1
+				else:
+					allies_in_blast += 1
+		ability_bonus += 0.85 * float(rivals_in_blast) + (1.1 if rivals_in_blast >= 2 else 0.0) + 0.6 * float(rim_rivals) - 0.65 * float(allies_in_blast)
+	elif rival and piece.ability == Checker.Icon.LIGHTNING:
+		var rivals_count := 0
+		for other in obstacles:
+			if other.side != piece.side:
+				rivals_count += 1
+		ability_bonus += 0.75 + 0.35 * float(mini(rivals_count, 4))
+	elif rival and piece.ability == Checker.Icon.STICKY and not piece.glued and not target.glued:
+		ability_bonus += 1.10 if target.icon != Checker.Icon.NONE else 0.55
+		if target_end.exited:
+			ability_bonus += 1.6
+		elif target_end.position.length() > center.length():
+			ability_bonus += 0.6
+		if striker_end.exited and not target_end.exited:
+			ability_bonus -= 1.5
+	elif rival and piece.ability == Checker.Icon.RUBBER:
+		if striker_end.target != null:
+			ability_bonus += 1.35 if striker_end.target.side != piece.side else 0.60
+		ability_bonus += 0.55 * float(mini(shot.rail_bounces + striker_end.rail_bounces, 3))
+	elif rival and piece.ability == Checker.Icon.ARMORED and target.is_heavyweight():
+		ability_bonus += 1.8 if target_end.exited else 0.55
+	elif rival and piece.ability == Checker.Icon.UNSTOPPABLE:
+		if striker_end.target != null and striker_end.target.side != piece.side:
+			ability_bonus += 1.4
+		if striker_end.exited and piece.unstoppable_shield > 0:
+			ability_bonus -= 1.5
+	elif piece.ability == Checker.Icon.FLOATING:
+		if piece.can_trigger_float() and rival:
+			ability_bonus += 0.80
+		elif piece.float_cooldown > 0 and not striker_end.exited and striker_end.position.length() > 1.50:
+			ability_bonus -= 0.75 * smoothstep(1.50, Rails.TABLE_RADIUS, striker_end.position.length())
+
+	if piece.icon == Checker.Icon.LUCKY:
+		ability_bonus *= 1.25
+	contact_score += ability_bonus
+
 	if rival and target.ability == Checker.Icon.EXPLOSIVE and not target.exploded and target.blast_cooldown <= 0:
 		contact_score -= 0.32 if striker_end.position.distance_squared_to(target_end.position) < 0.85 else 0.12
 	if rival and target.ability == Checker.Icon.LIGHTNING:

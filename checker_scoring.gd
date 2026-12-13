@@ -3,49 +3,52 @@ extends RefCounted
 const Run := preload("res://checker_run.gd")
 
 const ORDINARY_HIT_POINTS := 100
-const KNOCKOUT_POINTS := 50
+const KNOCKOUT_POINTS := 80
 
-const FREEZE_BASE_POINTS := 100
-const FREEZE_DEFENSIVE_POINTS := 75
+const FREEZE_BASE_POINTS := 115
+const FREEZE_DEFENSIVE_POINTS := 90
 const FREEZE_STREAK_STEP := 0.5
-const FREEZE_STREAK_MAX_MULT := 4.0
+const FREEZE_STREAK_MAX_MULT := 3.0
 
-const FLOATING_SURVIVAL_POINTS := 35
+const FLOATING_SURVIVAL_POINTS := 65
+const FLOATING_HIT_POINTS := 75
 
-const BLAST_SINGLE_ENEMY_POINTS := 50
-const BLAST_MULTI_BASE_POINTS := 300
-const BLAST_MULTI_EXTRA_POINTS := 150
+const BLAST_SINGLE_ENEMY_POINTS := 70
+const BLAST_MULTI_BASE_POINTS := 165
+const BLAST_MULTI_EXTRA_POINTS := 55
 
-const ARMORED_HIT_POINTS := 60
-const ARMORED_KO_POINTS := 100
-const ARMORED_HEAVY_KO_POINTS := 200
-const ARMORED_MULTI_KO_BONUS := 200
+const ARMORED_HIT_POINTS := 95
+const ARMORED_KO_POINTS := 130
+const ARMORED_HEAVY_KO_POINTS := 230
+const ARMORED_MULTI_KO_BONUS := 180
 
-const GHOST_CROSS_BASE := 90
-const GHOST_CROSS_STEP := 40
+const GHOST_CROSS_BASE := 110
+const GHOST_CROSS_STEP := 45
 
-const LIGHTNING_HIT_POINTS := 45
-const LIGHTNING_LENGTH_RATE := 45.0
+const LIGHTNING_HIT_POINTS := 25
+const LIGHTNING_LENGTH_RATE := 16.0
+const LIGHTNING_MAX_SCORED_LENGTH := 6.0
 
-const STICKY_ATTACH_POINTS := 40
-const STICKY_ATTACH_KEY_POINTS := 60
-const STICKY_HOLD_POINTS := 40
-const STICKY_HOLD_KEY_POINTS := 80
-const STICKY_DRAG_POINTS := 150
-const STICKY_DRAG_KEY_POINTS := 220
+const STICKY_ATTACH_POINTS := 80
+const STICKY_ATTACH_KEY_POINTS := 110
+const STICKY_HOLD_POINTS := 65
+const STICKY_HOLD_KEY_POINTS := 105
+const STICKY_DRAG_POINTS := 180
+const STICKY_DRAG_KEY_POINTS := 250
 
+const RUBBER_BOUNCE_BASE := 80
 const RUBBER_BOUNCE_STEP := 50
 
-const SNIPER_TARGET_KO_POINTS := 300
-const SNIPER_OTHER_KO_POINTS := 50
-const SNIPER_PRECISION_HIT_POINTS := 40
-const SNIPER_MULTI_KO_BASE_PENALTY := 120
-const SNIPER_MULTI_KO_EXTRA_PENALTY := 80
+const SNIPER_TARGET_KO_POINTS := 280
+const SNIPER_OTHER_KO_POINTS := 80
+const SNIPER_PRECISION_HIT_POINTS := 110
+const SNIPER_MULTI_KO_BASE_PENALTY := 90
+const SNIPER_MULTI_KO_EXTRA_PENALTY := 60
 
 const LUCKY_BONUS_MULT := 1.5
 
-const UNSTOPPABLE_HIT_BASE := 70
-const UNSTOPPABLE_HIT_STEP := 45
+const UNSTOPPABLE_HIT_BASE := 100
+const UNSTOPPABLE_HIT_STEP := 55
 
 var run: Run
 var emit_cb: Callable
@@ -192,8 +195,16 @@ func on_checker_collision(a: Checker, b: Checker, contact_origin: Vector3, time_
 				rubber_hit_enemy = true
 			if rubber_hit_enemy and (other.side != turn or rubber_bounces >= 2):
 				var tag := "" if rubber_bounces == 1 else "×%d" % rubber_bounces
-				_grant(turn, roundi(RUBBER_BOUNCE_STEP * rubber_bounces * active_power),
+				_grant(turn, roundi((RUBBER_BOUNCE_BASE + RUBBER_BOUNCE_STEP * (rubber_bounces - 1)) * active_power),
 					active_is_lucky, contact_origin, tag, rubber_bounces >= 2)
+		return
+	if active_ability == Checker.Icon.FLOATING:
+		for candidate: Checker in [a, b]:
+			if candidate.side != turn:
+				var cid := candidate.get_instance_id()
+				if cid not in scored_hit_ids:
+					scored_hit_ids.append(cid)
+					_grant(turn, roundi(FLOATING_HIT_POINTS * active_power), active_is_lucky, contact_origin)
 		return
 	if active_ability == Checker.Icon.UNSTOPPABLE:
 		for candidate: Checker in [a, b]:
@@ -232,7 +243,7 @@ func on_rail_bounce(piece: Checker, origin: Vector3, time_sec: float) -> void:
 	rubber_last_bounce_time = time_sec
 	rubber_bounces += 1
 	if rubber_hit_enemy and rubber_bounces >= 2:
-		_grant(turn, roundi(RUBBER_BOUNCE_STEP * rubber_bounces * active_power),
+		_grant(turn, roundi((RUBBER_BOUNCE_BASE + RUBBER_BOUNCE_STEP * (rubber_bounces - 1)) * active_power),
 			active_is_lucky, origin, "×%d" % rubber_bounces, true)
 
 
@@ -300,7 +311,8 @@ func on_lightning_hop(source_side: int, is_lucky: bool, power: float,
 func on_lightning_chain_end(source_side: int, is_lucky: bool, power: float,
 		total_length: float, hits: int, origin: Vector3) -> void:
 	if hits >= 1 and total_length > 0.1:
-		var bonus := roundi(total_length * LIGHTNING_LENGTH_RATE * power)
+		var scored_len := minf(total_length, LIGHTNING_MAX_SCORED_LENGTH)
+		var bonus := roundi(scored_len * LIGHTNING_LENGTH_RATE * power)
 		if bonus >= 15:
 			_grant(source_side, bonus, is_lucky, origin, "Цепь %.1fм" % total_length, hits >= 3)
 

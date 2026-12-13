@@ -1,5 +1,7 @@
 extends AudioStreamPlayer
 
+const CheckerSettings := preload("res://checker_settings.gd")
+
 # The two short cues live in the pack. Web exports fetch the four loops on demand.
 const VICTORY := preload("res://assets/music/victory.ogg")
 const DEFEAT := preload("res://assets/music/defeat.ogg")
@@ -15,6 +17,8 @@ var _result_fade: Tween
 
 
 func _ready() -> void:
+	CheckerSettings.ensure_audio_buses()
+	bus = &"Music"
 	playback_type = AudioServer.PLAYBACK_TYPE_STREAM
 	finished.connect(_result_finished)
 
@@ -92,6 +96,7 @@ func _register(cue: String, audio: AudioStreamOggVorbis) -> void:
 		return
 	audio.loop = true
 	var player := AudioStreamPlayer.new()
+	player.bus = &"Music"
 	player.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
 	player.stream = audio
 	player.volume_linear = 0.0

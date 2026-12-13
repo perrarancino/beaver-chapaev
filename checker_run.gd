@@ -213,6 +213,14 @@ func round_is_full() -> bool:
 	return scores.x + scores.y >= round_cap
 
 
+func majority_target() -> int:
+	return round_cap / 2 + 1
+
+
+func round_is_decided() -> bool:
+	return round_is_full() or scores.x >= majority_target() or scores.y >= majority_target()
+
+
 func round_result() -> RoundResult:
 	if scores.x == scores.y:
 		return RoundResult.DRAW

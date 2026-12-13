@@ -9,6 +9,7 @@ const MatchHud := preload("res://checker_match_hud.gd")
 const ShotPlanner := preload("res://checker_shot_planner.gd")
 const Trajectory := preload("res://checker_trajectory.gd")
 const Profile := preload("res://checker_profile.gd")
+const CheckerSettings := preload("res://checker_settings.gd")
 const Presentation := preload("res://checker_presentation.gd")
 const Props := preload("res://checker_props.gd")
 const BEAVER_SCENE := preload("res://beaver_opponent.tscn")
@@ -134,6 +135,11 @@ var burning_window_material := ShaderMaterial.new()
 
 var match_hud := MatchHud.new()
 var score_popups := Control.new()
+var _pause_layer: CanvasLayer
+var _pause_open := false
+var _pause_volume_rows: Array[Dictionary] = []
+var _pause_screen_btn: Button
+var _pause_resume_btn: Button
 var round_title: Label
 var round_title_tween: Tween
 var preview: MeshInstance3D
@@ -176,6 +182,14 @@ var nose_drag_anchor := Vector3.ZERO
 var forest_intro: Node3D
 
 func _ready() -> void:
+	CheckerSettings.ensure_audio_buses()
+	CheckerSettings.load_and_apply()
+	background_music.process_mode = Node.PROCESS_MODE_ALWAYS
+	for sfx: AudioStreamPlayer in [
+		checker_strike_sound, checker_hit_sound, checker_explosion_sound,
+		checker_lightning_sound, checker_ghost_touch_sound,
+	]:
+		sfx.bus = &"SFX"
 	rng.randomize()
 	for light in room_lights:
 		normal_room_colors.append(light.light_color)
@@ -427,6 +441,7 @@ func _build_ui() -> void:
 	round_title.hide()
 	_build_map_tooltip(root)
 	_build_relic_banner(root)
+	_build_pause_menu()
 	var eyelids := CanvasLayer.new()
 	eyelids.layer = 12
 	add_child(eyelids)
@@ -494,6 +509,107 @@ func _build_relic_banner(root: Control) -> void:
 	relic_banner_label.add_theme_font_override("font", Presentation.CASE_FONT)
 	relic_banner.hide()
 	root.add_child(relic_banner)
+
+
+class PauseInputHandler extends Node:
+	var pause_layer: CanvasLayer
+	var on_escape: Callable
+
+	func _input(event: InputEvent) -> void:
+		if not is_instance_valid(pause_layer) or not pause_layer.visible:
+			return
+		if event is InputEventKey and event.keycode == KEY_ESCAPE and event.pressed and not event.echo:
+			get_viewport().set_input_as_handled()
+			if on_escape.is_valid():
+				on_escape.call()
+
+
+func _build_pause_menu() -> void:
+	_pause_layer = CanvasLayer.new()
+	_pause_layer.layer = 15
+	_pause_layer.process_mode = Node.PROCESS_MODE_ALWAYS
+	_pause_layer.hide()
+	add_child(_pause_layer)
+
+	var esc_handler := PauseInputHandler.new()
+	esc_handler.pause_layer = _pause_layer
+	esc_handler.on_escape = _close_pause_menu
+	_pause_layer.add_child(esc_handler)
+
+	var backdrop := ColorRect.new()
+	backdrop.color = Color(0.04, 0.025, 0.018, 0.72)
+	backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
+	backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_pause_layer.add_child(backdrop)
+
+	var center := CenterContainer.new()
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	backdrop.add_child(center)
+
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", CheckerSettings.make_panel_style())
+	center.add_child(panel)
+
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 14)
+	panel.add_child(col)
+
+	var title := Label.new()
+	title.text = "Настройки"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_override("font", Presentation.CASE_FONT)
+	title.add_theme_font_size_override("font_size", 26)
+	title.add_theme_color_override("font_color", CheckerSettings.GOLD)
+	col.add_child(title)
+
+	_pause_volume_rows = CheckerSettings.build_volume_controls(col)
+	_pause_screen_btn = CheckerSettings.make_button(col, CheckerSettings.fullscreen_label(), func() -> void:
+		CheckerSettings.toggle_fullscreen()
+		_pause_screen_btn.text = CheckerSettings.fullscreen_label())
+	_pause_resume_btn = CheckerSettings.make_button(col, "Продолжить", _close_pause_menu)
+	CheckerSettings.make_button(col, "В главное меню", _exit_to_main_menu_from_pause)
+
+
+func _open_pause_menu() -> void:
+	if _pause_open:
+		return
+	_end_player_drag()
+	Input.set_default_cursor_shape(Input.CURSOR_ARROW)
+	CheckerSettings.sync_volume_controls(_pause_volume_rows)
+	if is_instance_valid(_pause_screen_btn):
+		_pause_screen_btn.text = CheckerSettings.fullscreen_label()
+	_pause_open = true
+	_pause_layer.show()
+	get_tree().paused = true
+	if is_instance_valid(_pause_resume_btn):
+		_pause_resume_btn.grab_focus()
+
+
+func _close_pause_menu() -> void:
+	if not _pause_open:
+		return
+	_pause_open = false
+	_pause_layer.hide()
+	get_tree().paused = false
+
+
+func _exit_to_main_menu_from_pause() -> void:
+	var prev_phase := phase
+	_close_pause_menu()
+	if prev_phase in ["reward", "reward_transition"]:
+		presentation.hide_rewards()
+		if is_instance_valid(reward_case):
+			reward_case.hide()
+	elif prev_phase == "placement":
+		_leave_placement()
+	run_map.deactivate()
+	run_map.hide()
+	map_tooltip.hide()
+	relic_banner.hide()
+	_set_elite_atmosphere(false)
+	action_camera.restore()
+	_return_to_menu("", 0.0)
 
 
 func _set_blink(progress: float) -> void:
@@ -820,11 +936,19 @@ func _input(event: InputEvent) -> void:
 			action_camera.skip()
 		return
 	if event is InputEventKey and event.keycode == KEY_ESCAPE and event.pressed and not event.echo:
+		if _pause_open:
+			_close_pause_menu()
+			get_viewport().set_input_as_handled()
+			return
 		if presentation.handle_input(event):
 			get_viewport().set_input_as_handled()
 			return
 		if phase == "placement":
 			_cancel_placement()
+			get_viewport().set_input_as_handled()
+			return
+		if phase in ["aim", "moving", "windup", "player_strike", "map", "reward", "frozen_skip"]:
+			_open_pause_menu()
 			get_viewport().set_input_as_handled()
 			return
 
@@ -860,13 +984,6 @@ func _input(event: InputEvent) -> void:
 				_player_kick(piece, shot, offset)
 		else:
 			return
-		get_viewport().set_input_as_handled()
-	elif event is InputEventKey and event.keycode == KEY_ESCAPE and event.pressed and not event.echo:
-		_end_player_drag()
-		if DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_WINDOWED:
-			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
-		else:
-			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
 		get_viewport().set_input_as_handled()
 
 
@@ -2185,7 +2302,7 @@ func _finish_shot() -> void:
 			result = run.round_result()
 		_resolve_round(result)
 		return
-	if run.round_is_full():
+	if run.round_is_decided():
 		phase = "round_end"
 		_resolve_round(run.round_result())
 		return
@@ -2320,6 +2437,7 @@ func _show_relic_banner() -> void:
 
 func _show_map(drop_delay := 0.04) -> void:
 	phase = "map"
+	beaver_voice.fade_out(0.30)
 	background_music.stage(run_map.current_step(), RunMap.BOSS_STEP)
 	_end_player_drag()
 	_clear_round()
@@ -2339,6 +2457,7 @@ func _play_map_sound(stream: AudioStream, volume_db: float, pitch: float) -> voi
 	if stream == null:
 		return
 	var player := AudioStreamPlayer.new()
+	player.bus = &"SFX"
 	player.stream = stream
 	player.volume_db = volume_db
 	player.pitch_scale = pitch
@@ -2451,6 +2570,7 @@ func _reward_camera_transform() -> Transform3D:
 
 func _show_rewards() -> void:
 	phase = "reward"
+	beaver_voice.fade_out(0.40)
 	background_music.menu()
 	match_hud.hide()
 	_clear_round()
@@ -2645,6 +2765,7 @@ func _jump_to_debug_stage(stage: int) -> void:
 		return
 	var previous_phase := phase
 	phase = "transition"
+	beaver_voice.fade_out(0.20)
 	_end_player_drag()
 	run_map.deactivate()
 	run_map.hide()
@@ -2666,6 +2787,7 @@ func _jump_to_debug_stage(stage: int) -> void:
 
 func _advance_with_blink(next_opponent: bool) -> void:
 	phase = "transition"
+	beaver_voice.fade_out(0.18 if next_opponent else 0.28)
 	await _blink(true)
 	if next_opponent:
 		run.advance_opponent()
@@ -2681,6 +2803,7 @@ func _advance_with_blink(next_opponent: bool) -> void:
 
 func _show_defeat() -> void:
 	phase = "defeat"
+	beaver_voice.fade_out(0.40)
 	background_music.result(false)
 	_end_player_drag()
 	if round_title_tween != null:
@@ -2700,6 +2823,7 @@ func _on_defeat_return() -> void:
 
 func _return_to_menu(notice: String, delay := 0.40) -> void:
 	phase = "transition"
+	beaver_voice.fade_out(0.35)
 	if delay > 0.0:
 		await get_tree().create_timer(delay).timeout
 	await _blink(true)

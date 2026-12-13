@@ -8,6 +8,7 @@ enum MenuItem { ROGUELIKE, FRIENDS, CHECKERS, SETTINGS }
 const Run := preload("res://checker_run.gd")
 const Props := preload("res://checker_props.gd")
 const Profile := preload("res://checker_profile.gd")
+const CheckerSettings := preload("res://checker_settings.gd")
 const Zones := preload("res://board_zones.gd")
 const CatalogIcon := preload("res://checker_catalog_icon.gd")
 const FONT := preload("res://assets/fonts/FF_troublemarker.otf")
@@ -720,15 +721,12 @@ func _trigger_random_unlock() -> void:
 func _open_settings() -> void:
 	mode = "settings"
 	var column := _new_page("Настройки")
-	_text(column, "Громкость", 18, WARM_WHITE)
-	var slider := HSlider.new()
-	slider.custom_minimum_size.x = minf(310.0, get_viewport().get_visible_rect().size.x - 58.0)
-	slider.value = 0.0 if AudioServer.is_bus_mute(0) else db_to_linear(AudioServer.get_bus_volume_db(0)) * 100.0
-	slider.value_changed.connect(func(percent: float) -> void:
-		AudioServer.set_bus_volume_db(0, linear_to_db(maxf(percent / 100.0, 0.001)))
-		AudioServer.set_bus_mute(0, is_zero_approx(percent)))
-	column.add_child(slider)
-	_button(column, "Назад", func() -> void: show_menu(_notice)).grab_focus()
+	CheckerSettings.build_volume_controls(column)
+	var screen_btn: Button
+	screen_btn = CheckerSettings.make_button(column, CheckerSettings.fullscreen_label(), func() -> void:
+		CheckerSettings.toggle_fullscreen()
+		screen_btn.text = CheckerSettings.fullscreen_label())
+	CheckerSettings.make_button(column, "Назад", func() -> void: show_menu(_notice)).grab_focus()
 
 
 func _text(parent: Control, title: String, font_size: int, color: Color) -> Label:
