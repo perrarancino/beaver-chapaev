@@ -101,29 +101,29 @@ func _ready() -> void:
 	_model.position.y += [0.156,0.042,0.174,0.156][opponent]
 	_rig = load("res://assets/beaver/rigs/%s.tscn" % CAST[opponent]).instantiate()
 	_model.add_child(_rig)
-	_hips = _rig.find_bone("Hips")
-	_waist = _rig.find_bone("Spine1")
+	_hips = _rig.find_bone("pelvis")
+	_waist = _rig.find_bone("spine")
 	_waist_rest_inverse = _rig.get_bone_global_rest(_waist).affine_inverse()
 	_home = position
 	_home_stance = Vector3(0.0, maxf(-_home.z, MIN_STANCE_RADIUS), 0.0)
 	_stand_at(_home_stance)
-	_spine = _rig.find_bone("Spine")
+	_spine = _rig.find_bone("chest")
 	_spine_rest = _rig.get_bone_global_rest(_spine)
-	_head = _rig.find_bone("Head")
+	_head = _rig.find_bone("head")
 	_dress()
-	for side in ["Right", "Left"]:
+	for side in [".R", ".L"]:
 		var leg := PackedInt32Array([
-			_rig.find_bone(side + "UpLeg"),
-			_rig.find_bone(side + "Leg"),
-			_rig.find_bone(side + "Foot"),
+			_rig.find_bone("thigh" + side),
+			_rig.find_bone("shin" + side),
+			_rig.find_bone("foot" + side),
 		])
 		_legs.append(leg)
 		_foot_rest.append(_rig.get_bone_global_rest(leg[Joint.END]))
 		var arm := PackedInt32Array([
-			_rig.find_bone(side + "Arm"),
-			_rig.find_bone(side + "ForeArm"),
-			_rig.find_bone(side + "Hand"),
-			_rig.find_bone(side + "HandIndex4"),
+			_rig.find_bone("upper_arm" + side),
+			_rig.find_bone("forearm" + side),
+			_rig.find_bone("hand" + side),
+			_rig.find_bone("middle.03" + side),
 		])
 		var hand := _rig.get_bone_global_rest(arm[Joint.END])
 		var tip := _rig.get_bone_global_rest(arm[Joint.FINGERTIP]).origin
@@ -343,7 +343,8 @@ func _look_for(local_target: Vector3) -> float:
 
 
 func _lunge_for(arm: int, reach: float) -> Vector3:
-	return Vector3(_side_sign(arm) * -0.09, 0.24, 0.29) * reach / _model.scale.x
+	var lean := 0.66 if opponent == Opponent.BLUE else 0.29
+	return Vector3(_side_sign(arm) * -0.09, 0.18, lean) * reach / _model.scale.x
 
 
 func _reach_hip_shift(arm: int, reach: float) -> Vector3:
@@ -579,7 +580,7 @@ func _rest_body() -> void:
 
 func _shift_hips(offset: Vector3) -> void:
 	var rest := _rig.get_bone_rest(_hips).origin
-	_rig.set_bone_pose_position(_hips, rest + offset / _model.scale.x)
+	_rig.set_bone_pose_position(_hips, rest + _rig.get_bone_global_rest(0).basis.inverse() * offset / _model.scale.x)
 
 
 func _pose_foot(index: int, target: Transform3D) -> void:
@@ -648,12 +649,8 @@ func face_center() -> Vector3:
 
 
 func _hip_anchor() -> Vector3:
-	match opponent:
-		Opponent.BLUE:
-			return Vector3(1.66, 0.17, 0.59)
-		Opponent.CHEF:
-			return Vector3(1.83, 0.13, 0.63)
-	return Vector3(1.74, 0.13, 0.54)
+	var shoulder := _rig.get_bone_global_rest(_arms[1][Joint.UPPER]).origin
+	return _model.transform * (shoulder + Vector3(.205 if opponent == Opponent.ORIGINAL else .158,-.289,.163))
 
 
 func _hip_wrist(index: int) -> Vector3:
@@ -663,7 +660,7 @@ func _hip_wrist(index: int) -> Vector3:
 
 
 func _hip_facing(index: int) -> Vector3:
-	var tangent := Vector3(-0.14 * _side_sign(index), -0.43, 0.89)
+	var tangent := Vector3(-0.05 * _side_sign(index), -0.88, 0.44)
 	return (_waist_motion().basis * tangent).normalized()
 
 
@@ -681,17 +678,16 @@ func _pose_arm(index: int, wrist: Vector3, facing: Vector3, extension_weight := 
 		hip_weight := 0.0) -> void:
 	var side := _side_sign(index)
 	var arm := _arms[index]
-	var hip_elbow := Vector3(side, 0.15, -0.18)
-	var hip_shoulder_drop := 0.29 if opponent == Opponent.BLUE else 0.36
-	var hip_upper_extension := 0.42 if opponent == Opponent.BLUE else 0.64
-	var hip_wrist_roll := 0.76
+	var hip_elbow := Vector3(side*.48, -.3, -.93)
+	var hip_shoulder_drop := .095
+	var hip_wrist_roll := .24
 	var clavicle_drop := -side * hip_weight * hip_shoulder_drop
 	_rotate_from_rest(_shoulders[index], Vector3(0.0, 0.0, clavicle_drop))
 	var shoulder := _rig.get_bone_global_pose(arm[Joint.UPPER]).origin
 	var reach := _model.transform.affine_inverse() * wrist - shoulder
-	var elbow_height := lerpf(-1.0, 0.84, extension_weight)
-	var pole := Vector3(side * 0.96, elbow_height, -0.45).lerp(hip_elbow, hip_weight)
-	_solve_limb(arm, reach, pole, extension_weight, 1.0 + hip_upper_extension * hip_weight)
+	var elbow_height := lerpf(-.6, -.45, extension_weight)
+	var pole := Vector3(side * .57, elbow_height, -.64).lerp(hip_elbow, hip_weight)
+	_solve_limb(arm, reach, pole, extension_weight, 1.0)
 	var grip := Basis.looking_at(facing, Vector3.UP, true)
 	grip = grip.rotated(facing, -side * hip_weight * hip_wrist_roll)
 	_set_rig_basis(arm[Joint.END], grip * _hand_frames[index])
