@@ -3,14 +3,9 @@ extends Node3D
 
 signal returned_to_stance
 
-const BEAVER_MATERIAL := "res://assets/beaver/beaver_material.tres"
-const BLUE_BEAVER_MODEL := "res://assets/beaver/blue/beaver.glb"
-const BLUE_BEAVER_MATERIAL := "res://assets/beaver/blue/beaver_material.tres"
-const CHEF_BEAVER_MODEL := "res://assets/beaver/chef/beaver.glb"
-const CHEF_BEAVER_MATERIAL := "res://assets/beaver/chef/beaver_material.tres"
-const BOSS_BEAVER_MODEL := "res://assets/beaver/boss/beaver.glb"
-const BOSS_BEAVER_MATERIAL := "res://assets/beaver/boss/beaver_material.tres"
-const EYE_SHADER := preload("res://assets/beaver/beaver_eye.gdshader")
+const Faces = preload("res://scripts/characters/expressions.gd")
+const BeaverSkin = preload("res://scripts/characters/beaver_skin.gd")
+const CAST := ["red","blue","chef","boss"]
 const IDLE_PAW_DIRECTION := Vector3(0, -0.985, 0.173)
 const SHOULDER_OFFSET := 1.31
 const MAX_ARM_EXTENSION := 0.62
@@ -22,12 +17,12 @@ const MAX_STANCE_YAW := 0.83
 const STEP_SPACING := 1.12
 const STEP_HEIGHT := 0.22
 const WALK_SPEED := 4.8
-# Centers of the nose surface in Head bone space for each opponent.
+# Nose tips in the expression meshes' local coordinates.
 const NOSE_POINTS := [
-	Vector3(0.0703, 0.3266, 0.5886),
-	Vector3(0.0728, 0.3105, 0.4697),
-	Vector3(0.0883, 0.3979, 0.5348),
-	Vector3(0.0117, 0.3314, 0.4470),
+	Vector3(0,.691,.338),
+	Vector3(0,.698,.301),
+	Vector3(0,.676,.306),
+	Vector3(0,.687,.344),
 ]
 const NOSE_PULL_LIMIT := 0.83
 
@@ -46,7 +41,6 @@ var addressing_player := false
 
 var _model: Node3D
 var _rig: Skeleton3D
-var _body: MeshInstance3D
 @export var opponent := Opponent.ORIGINAL
 var enraged := false
 
@@ -58,10 +52,9 @@ var _next_foot := 0
 var _hips: int
 var _waist: int
 var _waist_rest_inverse: Transform3D
-var _face: ShaderMaterial
-var _jaw: int
-var _jaw_rest_rotation: Quaternion
-var _jaw_axis: Vector3
+var _features := Node3D.new()
+var _head_frame: Transform3D
+var _expression := Vector3.ZERO
 var _eyes: Array[MeshInstance3D] = []
 var _eye_sockets: Array[Transform3D] = []
 var _eye_gaze := Vector2.ZERO
@@ -100,37 +93,14 @@ var _nose_time := 0.0
 func _ready() -> void:
 	process_priority = -1
 	_model = $Model
-	var material_path := BEAVER_MATERIAL
-	var sole_offset := 0.156
 	if not Engine.is_editor_hint():
 		_voice.select_opponent(Opponent.BLUE if opponent == Opponent.BOSS else opponent, enraged)
-	match opponent:
-		Opponent.BLUE:
-			_replace_model(load(BLUE_BEAVER_MODEL) as PackedScene)
-			material_path = BLUE_BEAVER_MATERIAL
-			sole_offset = 0.042
-		Opponent.CHEF:
-			_replace_model(load(CHEF_BEAVER_MODEL) as PackedScene)
-			material_path = CHEF_BEAVER_MATERIAL
-			sole_offset = 0.174
-			position.z -= 0.14
-			_arm_extension += 0.035
-		Opponent.BOSS:
-			_replace_model(load(BOSS_BEAVER_MODEL) as PackedScene)
-			material_path = BOSS_BEAVER_MATERIAL
-			sole_offset = 0.156
-	# Variants share a rig with slightly different sole heights.
-	_model.position.y += sole_offset
-	_rig = _model.get_node("Rig/Skeleton3D")
-	_body = _model.find_child("Body", true, false) as MeshInstance3D
-	var material := load(material_path) as ShaderMaterial
-	_face = material.duplicate() as ShaderMaterial
-	if OS.has_feature("web"):
-		_face.set_shader_parameter("normal_strength", 0.55)
-	_body.set_surface_override_material(0, _face)
-	_jaw = _rig.find_bone("Jaw")
-	_jaw_rest_rotation = _rig.get_bone_rest(_jaw).basis.get_rotation_quaternion()
-	_jaw_axis = (_rig.get_bone_global_rest(_jaw).basis.inverse() * Vector3.RIGHT).normalized()
+	if opponent == Opponent.CHEF:
+		position.z -= 0.14
+		_arm_extension += 0.035
+	_model.position.y += [0.156,0.042,0.174,0.156][opponent]
+	_rig = load("res://assets/beaver/rigs/%s.tscn" % CAST[opponent]).instantiate()
+	_model.add_child(_rig)
 	_hips = _rig.find_bone("Hips")
 	_waist = _rig.find_bone("Spine1")
 	_waist_rest_inverse = _rig.get_bone_global_rest(_waist).affine_inverse()
@@ -140,7 +110,7 @@ func _ready() -> void:
 	_spine = _rig.find_bone("Spine")
 	_spine_rest = _rig.get_bone_global_rest(_spine)
 	_head = _rig.find_bone("Head")
-	_setup_eyes()
+	_dress()
 	for side in ["Right", "Left"]:
 		var leg := PackedInt32Array([
 			_rig.find_bone(side + "UpLeg"),
@@ -168,16 +138,6 @@ func _ready() -> void:
 	_rest()
 
 
-func _replace_model(scene: PackedScene) -> void:
-	var next := scene.instantiate() as Node3D
-	next.transform = _model.transform
-	remove_child(_model)
-	_model.queue_free()
-	_model = next
-	_model.name = &"Model"
-	add_child(_model)
-
-
 func _process(delta: float) -> void:
 	if Engine.is_editor_hint():
 		return
@@ -194,76 +154,29 @@ func _process(delta: float) -> void:
 	_animate_face(delta, target)
 
 
-func _setup_eyes() -> void:
-	var fur_centers := [Vector2(1208, 844), Vector2(1363, 852)]
-	var atlas_axes := [Vector2(0.78, -0.63), Vector2(0.65, 0.76)]
-	var iris := Color("87502a")
-	match opponent:
-		Opponent.BLUE:
-			fur_centers = [Vector2(591, 544), Vector2(598, 906)]
-			atlas_axes = [Vector2(-0.52, 0.85), Vector2(0.52, 0.85)]
-			iris = Color("654030")
-		Opponent.CHEF:
-			fur_centers = [Vector2(1241, 803), Vector2(988, 803)]
-			atlas_axes = [Vector2.RIGHT, Vector2.RIGHT]
-			iris = Color("805019")
-		Opponent.BOSS:
-			fur_centers = [Vector2(940, 860), Vector2(1060, 860)]
-			atlas_axes = [Vector2.RIGHT, Vector2.RIGHT]
-			iris = Color("aa6832")
-	var names: Array[StringName] = [&"LeftEye", &"RightEye"]
-	var fur_texture: Texture2D = _face.get_shader_parameter("albedo_texture")
-	var head_skin := Skin.new()
-	for i in names.size():
-		var eye := _model.find_child(names[i], true, false) as MeshInstance3D
-		var socket := eye.transform
-		_eye_sockets.append(socket)
-		head_skin.add_bind(_head, socket)
-		_bind_eye_mesh(eye, head_skin, i)
-		var axis: Vector2 = atlas_axes[i].normalized()
-		var material := ShaderMaterial.new()
-		material.shader = EYE_SHADER
-		material.set_shader_parameter("fur_texture", fur_texture)
-		material.set_shader_parameter("fur_center", fur_centers[i] / 2048.0)
-		material.set_shader_parameter("fur_axis", axis)
-		material.set_shader_parameter("iris_color", iris)
-		material.set_shader_parameter("enraged", enraged)
-		eye.material_override = material
-		_eyes.append(eye)
-
-
-func _bind_eye_mesh(eye: MeshInstance3D, head_skin: Skin, bind_index: int) -> void:
-	# Skin the eye with the same skeleton update that deforms the face.
-	var source := eye.mesh as ArrayMesh
-	var mesh := ArrayMesh.new()
-	for surface in source.get_surface_count():
-		var arrays := source.surface_get_arrays(surface)
-		var normals: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
-		var bones := PackedInt32Array()
-		var weights := PackedFloat32Array()
-		var eye_normals := PackedFloat32Array()
-		bones.resize(normals.size() * 4)
-		bones.fill(bind_index)
-		weights.resize(bones.size())
-		eye_normals.resize(normals.size() * 3)
-		for vertex in normals.size():
-			weights[vertex * 4] = 1.0
-			var normal := normals[vertex]
-			var offset := vertex * 3
-			eye_normals[offset] = normal.x
-			eye_normals[offset + 1] = normal.y
-			eye_normals[offset + 2] = normal.z
-		arrays[Mesh.ARRAY_BONES] = bones
-		arrays[Mesh.ARRAY_WEIGHTS] = weights
-		# The eyelid and iris shader needs normals in the authored eye's local space.
-		arrays[Mesh.ARRAY_CUSTOM0] = eye_normals
-		var flags := Mesh.ARRAY_CUSTOM_RGB_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT
-		mesh.add_surface_from_arrays(source.surface_get_primitive_type(surface), arrays, [], {}, flags)
-	eye.skin = head_skin
-	eye.skeleton = NodePath("..")
-	eye.reparent(_rig, false)
-	eye.transform = Transform3D.IDENTITY
-	eye.mesh = mesh
+func _dress() -> void:
+	var actor := load("res://scenes/expressions/%s.tscn" % CAST[opponent]).instantiate() as Node3D
+	_model.add_child(actor)
+	_model.add_child(_features)
+	var frame := Transform3D(Basis.IDENTITY.scaled(Vector3.ONE*1.84),Vector3(0,-.89,-.10))
+	_head_frame = _rig.get_bone_global_rest(_head).affine_inverse()*frame
+	_features.transform = frame
+	for part: MeshInstance3D in actor.find_children("*","MeshInstance3D",true,false):
+		if part.get_aabb().size.y > .6 or part.name == "Apron":
+			BeaverSkin.bind(part,_rig,opponent,frame*part.transform)
+			continue
+		var local := part.transform
+		if part.name.begins_with("Eye_") and opponent == Opponent.BOSS:
+			var socket := part.get_parent() as BoneAttachment3D
+			local = socket.get_parent().get_bone_global_rest(socket.bone_idx)*local
+		part.reparent(_features,false)
+		part.skeleton = NodePath()
+		part.skin = null
+		part.transform = local
+		if part.name.begins_with("Eye_"):
+			_eyes.append(part)
+			_eye_sockets.append(_head_frame*local)
+	actor.queue_free()
 
 
 func _cursor_target(camera: Camera3D, eyes_center: Vector3) -> Vector3:
@@ -282,46 +195,34 @@ func _cursor_target(camera: Camera3D, eyes_center: Vector3) -> Vector3:
 
 
 func _animate_face(delta: float, target: Vector3) -> void:
-	_animate_eyes(delta, target)
-	var opening := maxf(_voice.mouth_opening(), _nose_flinch * 0.36 + _nose_tension * 0.10)
-	var speed := 32.0 if opening > _mouth else 21.0
-	var mouth := lerpf(_mouth, opening, 1.0 - exp(-delta * speed))
-	if mouth < 0.001:
-		mouth = 0.0
-	if mouth != _mouth:
-		_mouth = mouth
-		var angle := 0.31 if opponent == Opponent.BLUE else 0.35
-		_rig.set_bone_pose_rotation(_jaw, _jaw_rest_rotation * Quaternion(_jaw_axis, angle * mouth))
-
-
-func _animate_eyes(delta: float, target: Vector3) -> void:
+	_features.transform = _rig.get_bone_global_pose(_head)*_head_frame
 	var blink_time := _clock - _next_blink
 	var closure := smoothstep(0.0, 0.067, blink_time) * (1.0 - smoothstep(0.091, 0.19, blink_time))
 	if blink_time >= 0.19:
 		_next_blink = _clock + randf_range(2.0, 4.6)
-	var head := _rig.global_transform * _rig.get_bone_global_pose(_head)
-	var left := head * _eye_sockets[0]
-	var right := head * _eye_sockets[1]
-	var center := (left.origin + right.origin) * 0.5
-	var face_basis := Basis.looking_at(left.basis.z + right.basis.z, left.basis.y, true)
-	var look := (face_basis.inverse() * (target - center)).normalized()
-	var gaze := Vector2(clampf(look.x, -0.46, 0.46), clampf(look.y, -0.33, 0.35))
-	_eye_gaze = _eye_gaze.lerp(gaze, 1.0 - exp(-delta * 15.0))
-	var gaze_shift := face_basis * Vector3(_eye_gaze.x, _eye_gaze.y, 0.0)
+	var gaze := (_features.to_local(target)-(_eyes[0].position+_eyes[1].position)*.5).normalized()
+	_eye_gaze = _eye_gaze.lerp(Vector2(gaze.x,gaze.y).limit_length(.32),1.0-exp(-delta*12.0))
 	for i in _eyes.size():
-		var eye := _eyes[i]
-		var socket := (head.basis * _eye_sockets[i].basis).orthonormalized()
-		var face_forward := socket.inverse() * face_basis.z
-		var neutral := Vector3.BACK.lerp(face_forward, 0.5)
-		var local_gaze := neutral + socket.inverse() * gaze_shift
-		var material := eye.material_override as ShaderMaterial
-		material.set_shader_parameter("gaze", local_gaze.normalized())
-		material.set_shader_parameter("blink", maxf(closure, _nose_flinch * 0.76 + _nose_tension * 0.19))
+		var neutral := _head_frame.basis.inverse()*_eye_sockets[i].basis
+		var convergence: float = [.14,.23,.065,.015][opponent]
+		neutral = Basis(Vector3.UP,-signf(_eyes[i].position.x)*convergence)*neutral
+		_eyes[i].basis = Basis.from_euler(Vector3(-_eye_gaze.y,_eye_gaze.x,0))*neutral
+	var alarm := clampf(_nose_flinch+_nose_tension*.5,0,1)
+	var focus := clampf(_focus_weight+(.42 if enraged else 0.0),0,1)
+	var grin := (.18+.08*sin(_clock*1.75+opponent))*(1.0-focus)*(1.0-alarm)
+	_expression = _expression.lerp(Vector3(grin,focus,alarm),1.0-exp(-delta*10.0))
+	var opening := maxf(_voice.mouth_opening(),_expression.z*.63)
+	_mouth = lerpf(_mouth,opening,1.0-exp(-delta*25.0))
+	var blink := maxf(closure,alarm*.52)
+	Faces.apply(_model,{"JawOpen":_mouth,"Smile":_expression.x,"CheekRaise":_expression.x*.7,
+		"BrowAngry":_expression.y*.82,"Frown":_expression.y*.46,"BrowUp":_expression.z,
+		"Pucker":_expression.z*.38,"Blink_L":blink,"Blink_R":blink,
+		"Squint_L":_expression.y*.45*(1.0-blink),"Squint_R":_expression.y*.28*(1.0-blink)})
 
 
 func nose_transform() -> Transform3D:
 	var head := _rig.global_transform * _rig.get_bone_global_pose(_head)
-	return Transform3D(head.basis.orthonormalized(), head * NOSE_POINTS[opponent])
+	return Transform3D(head.basis.orthonormalized(), head * (_head_frame * NOSE_POINTS[opponent]))
 
 
 func can_grab_nose() -> bool:
@@ -482,10 +383,10 @@ func wind_up(checker: Vector3, direction: Vector3, setup: ShotSetup = null, size
 	lift.tween_method(func(t: float) -> void:
 		var arc := sin(PI * t)
 		_pose_reach(0.58 * t - 0.12 * arc)
-		var tip := start_tip.lerp(ready_tip, t) + Vector3.UP * 0.28 * arc
+		var tip := start_tip.lerp(ready_tip, t) + Vector3.UP * 0.35 * arc - forward * (.12 * arc)
 		_shot_facing = _hip_facing(_strike_arm).lerp(facing, t).normalized()
 		_pose_tip(tip, _shot_facing, t, 1.0 - t)
-		, 0.0, 1.0, 0.23).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+		, 0.0, 1.0, 0.34).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	await lift.finished
 	return true
 
@@ -528,9 +429,9 @@ func recover(direction := Vector3.ZERO) -> void:
 		var hip_facing := _hip_facing(_strike_arm)
 		var rest_facing := facing.lerp(hip_facing, t).normalized()
 		var rest_tip := _hip_wrist(_strike_arm) + _finger_offset(_strike_arm, hip_facing)
-		var tip := through.lerp(rest_tip, t) + Vector3.UP * 0.18 * sin(PI * t)
+		var tip := through.lerp(rest_tip, t) + Vector3.UP * 0.29 * sin(PI * t)
 		_pose_tip(tip, rest_facing, 1.0 - t, t)
-		, 0.0, 1.0, 0.24).set_trans(Tween.TRANS_SINE)
+		, 0.0, 1.0, 0.36).set_trans(Tween.TRANS_SINE)
 	await tween.finished
 	await _walk_to(_home_stance)
 	_busy = false
@@ -659,9 +560,10 @@ func _stance_position(stance: Vector3) -> Vector3:
 
 
 func _rest() -> void:
-	var sway := sin(_clock * 0.74)
-	var breath := sin(_clock * 2.35)
-	_shift_hips(Vector3(0.036 * sway, -0.047 + 0.010 * breath, 0.017 * sway)
+	var phase: float = _clock * [1.62,1.95,1.48,1.27][opponent] + opponent
+	var sway := sin(phase*.43)*.68 + sin(phase*.83)*.22
+	var breath := sin(phase) - .18*cos(phase*2.0)
+	_shift_hips(Vector3(0.036 * sway, -0.047 + 0.016 * breath, 0.017 * sway)
 		+ Vector3(_nose_brace.x * 0.17, -_nose_tension * 0.054, -_nose_brace.z * 0.24))
 	_rest_body()
 	if _nose_tension > 0.005:
